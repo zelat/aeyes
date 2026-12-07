@@ -1,0 +1,107 @@
+name: ${COMPOSE_PROJECT_NAME:-aeyes}
+
+x-app-image: &app-image
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: aeyes-exposure:${IMAGE_TAG:-latest}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  api:
+    <<: *app-image
+    container_name: ${COMPOSE_PROJECT_NAME:-aeyes}-api
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "8787"
+      HTTP_PORT: "8788"
+      DB_FILE: /app/data/exposure.db
+      TLS_HOSTS: api
+      HEALTHCHECK_URL: https://127.0.0.1:8787/api/health
+      HEALTHCHECK_INSECURE_TLS: "1"
+    ports:
+      - "${API_HTTPS_PORT:-8787}:8787"
+    volumes:
+      - aeyes-data:/app/data
+    networks:
+      - api-edge
+      - backend
+    healthcheck:
+      test: ["CMD", "node", "/app/docker/healthcheck.mjs"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 60s
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+  mcp:
+    <<: *app-image
+    container_name: ${COMPOSE_PROJECT_NAME:-aeyes}-mcp
+    restart: unless-stopped
+    init: true
+    command: ["node", "--import", "tsx", "server/mcp/index.ts"]
+    env_file:
+      - .env
+    environment:
+      MCP_TRANSPORT: http
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "8790"
+      MCP_API_BASE_URL: https://api:8787
+      MCP_API_CA_FILE: /app/data/tls/cert.pem
+      MCP_LOG_FILE: ""
+      HEALTHCHECK_URL: http://127.0.0.1:8790/health
+    ports:
+      - "${MCP_PORT:-8790}:8790"
+    volumes:
+      - aeyes-data:/app/data:ro
+    networks:
+      - mcp-edge
+      - backend
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "/app/docker/healthcheck.mjs"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+networks:
+  # 业务 API 对外入口（浏览器访问 UI / REST API）
+  api-edge:
+    driver: bridge
+  # MCP 对外入口（第三方 AI 客户端接入）
+  mcp-edge:
+    driver: bridge
+  # 仅 API 与 MCP 互访的内部网络，禁止直接访问外网
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  aeyes-data:
+    name: ${DATA_VOLUME_NAME:-aeyes-data}

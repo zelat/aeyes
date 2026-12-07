@@ -1,0 +1,47 @@
+{
+  "name": "exposure-console",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "server": "tsx watch --env-file-if-exists=.env server/index.ts",
+    "dev:all": "concurrently -n web,api,mcp -c cyan,magenta,blue \"npm:dev\" \"npm:server\" \"npm:mcp\"",
+    "build": "tsc -b && vite build",
+    "typecheck:server": "tsc -p tsconfig.server.json",
+    "preview": "vite preview",
+    "start": "tsx --env-file-if-exists=.env server/index.ts",
+    "mcp": "tsx --env-file-if-exists=.env server/mcp/index.ts",
+    "mcp:stdio": "tsx --env-file-if-exists=.env server/mcp/index.ts --stdio",
+    "test:mcp": "tsx --test server/mcp/__tests__/discovery.test.ts server/mcp/__tests__/mcp.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.0",
+    "selfsigned": "^5.5.0",
+    "three": "^0.187.0",
+    "tsx": "^4.23.15",
+    "undici": "^7.30.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.7",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
