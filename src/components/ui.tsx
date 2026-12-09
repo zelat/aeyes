@@ -298,7 +298,7 @@ export function EmptyState({
 }
 
 export function CloudMark({ cloud, size = 30 }: { cloud: CloudProvider; size?: number }) {
-  const label = cloud === 'azure-cn' ? 'Az' : cloud === 'aws-cn' ? 'AW' : cloud === 'aliyun' ? 'Ali' : 'Tx';
+  const label = cloud === 'azure-cn' ? 'Az' : cloud === 'aws-cn' ? 'AW' : cloud === 'huawei' ? 'HW' : 'Tx';
   return (
     <span
       className="cloud-logo"

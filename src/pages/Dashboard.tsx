@@ -69,7 +69,7 @@ export function Dashboard() {
       <div className="page-head">
         <div>
           <h1>暴露面总览</h1>
-          <p>统一纳管阿里云、Azure 中国云、腾讯云、AWS 中国云的对外暴露资产与影子资产。</p>
+          <p>统一纳管华为云、Azure 中国云、腾讯云、AWS 中国云的对外暴露资产与影子资产。</p>
         </div>
         <div className="page-head-actions">
           <button className="btn" onClick={() => navigate('/topology')}>

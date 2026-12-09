@@ -1,17 +1,17 @@
 import type { Asset, AssetType, CloudProvider, Relation, RelationType, RiskLevel, AssetStatus } from './types';
 
 export const CLOUDS: Record<CloudProvider, { name: string; short: string; color: string }> = {
-  aliyun: { name: '阿里云', short: '阿里云', color: '#f97316' },
+  huawei: { name: '华为云', short: '华为云', color: '#cf0a2c' },
   'azure-cn': { name: 'Azure 中国云', short: 'Azure', color: '#3b82f6' },
   tencent: { name: '腾讯云', short: '腾讯云', color: '#22d3ee' },
   'aws-cn': { name: 'AWS 中国云', short: 'AWS', color: '#fbbf24' },
   unknown: { name: '未归属云', short: '未知云', color: '#94a3b8' },
 };
 
-export const CLOUD_LIST: CloudProvider[] = ['aliyun', 'azure-cn', 'tencent', 'aws-cn'];
+export const CLOUD_LIST: CloudProvider[] = ['huawei', 'azure-cn', 'tencent', 'aws-cn'];
 
 export const CLOUD_REGIONS: Record<CloudProvider, string[]> = {
-  aliyun: ['华东1（杭州）', '华东2（上海）', '华北2（北京）', '华南1（深圳）'],
+  huawei: ['华北-北京四', '华东-上海一', '华南-广州', '西南-贵阳一'],
   'azure-cn': ['中国东部2（上海）', '中国北部2（北京）'],
   tencent: ['华南地区（广州）', '华东地区（上海）', '华北地区（北京）'],
   'aws-cn': ['中国（宁夏）', '中国（北京）'],
@@ -136,16 +136,16 @@ export const ATTRIBUTE_SCHEMA: Record<AssetType, FieldSpec[]> = {
   'root-domain': [
     { key: 'recordType', label: '解析记录', options: ['A', 'AAAA', 'CNAME', 'NS'] },
     { key: 'resolvedTarget', label: '解析目标', placeholder: '47.96.12.34' },
-    { key: 'cdn', label: 'CDN / 代理', placeholder: '阿里云 CDN' },
-    { key: 'registrar', label: '注册商', placeholder: '阿里云' },
+    { key: 'cdn', label: 'CDN / 代理', placeholder: '华为云 CDN' },
+    { key: 'registrar', label: '注册商', placeholder: '华为云' },
     { key: 'expireAt', label: '域名到期', placeholder: '2027-06-18' },
   ],
   'sub-domain': [
     { key: 'parentDomain', label: '所属主域名', placeholder: 'example.com' },
     { key: 'recordType', label: '解析记录', options: ['A', 'AAAA', 'CNAME', 'NS'] },
     { key: 'resolvedTarget', label: '解析目标', placeholder: '47.96.12.34' },
-    { key: 'cdn', label: 'CDN / 代理', placeholder: '阿里云 CDN' },
-    { key: 'registrar', label: '注册商', placeholder: '阿里云' },
+    { key: 'cdn', label: 'CDN / 代理', placeholder: '华为云 CDN' },
+    { key: 'registrar', label: '注册商', placeholder: '华为云' },
     { key: 'expireAt', label: '域名到期', placeholder: '2027-06-18' },
   ],
   ip: [
@@ -169,7 +169,7 @@ export const ATTRIBUTE_SCHEMA: Record<AssetType, FieldSpec[]> = {
     { key: 'publicIp', label: '公网 IP', placeholder: '47.96.12.34' },
   ],
   bastion: [
-    { key: 'product', label: '产品 / 版本', placeholder: '阿里云堡垒机 企业版' },
+    { key: 'product', label: '产品 / 版本', placeholder: '华为云堡垒机 企业版' },
     { key: 'endpoint', label: '访问入口', placeholder: 'https://bastion.example.com' },
     { key: 'auth', label: '认证方式', options: ['双因子认证', '密码 + 短信', 'SSH 密钥'] },
     { key: 'accounts', label: '纳管账号数', placeholder: '36' },

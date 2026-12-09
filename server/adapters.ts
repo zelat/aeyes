@@ -11,7 +11,7 @@ export interface SyncResult {
 
 /**
  * 云资产适配器契约。
- * 真实接入时在 sync() 内调用官方 SDK（阿里云 OpenAPI、Azure Resource Manager、
+ * 真实接入时在 sync() 内调用官方 SDK（华为云 OpenAPI、Azure Resource Manager、
  * 腾讯云 API、AWS SDK for China），把云资源映射为 AssetDraft 并调用 upsert。
  * 当前仅完成凭证探测与调用骨架，不做真实网络请求。
  */
@@ -62,7 +62,7 @@ function createAdapter(
 }
 
 export const CLOUD_ADAPTERS: CloudAdapter[] = [
-  createAdapter('aliyun', '阿里云', ['ALIYUN_ACCESS_KEY_ID', 'ALIYUN_ACCESS_KEY_SECRET'], '阿里云 OpenAPI SDK'),
+  createAdapter('huawei', '华为云', ['HUAWEI_ACCESS_KEY_ID', 'HUAWEI_SECRET_ACCESS_KEY'], '华为云 OpenAPI SDK'),
   createAdapter(
     'azure-cn',
     'Azure 中国云',

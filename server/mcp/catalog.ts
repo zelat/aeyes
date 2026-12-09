@@ -33,8 +33,8 @@ const assetType = z
   .enum(['web', 'root-domain', 'sub-domain', 'ip', 'port', 'host', 'bastion', 'firewall', 'waf'])
   .describe('资产类型：web / root-domain / sub-domain / ip / port / host / bastion / firewall / waf');
 const cloudProvider = z
-  .enum(['aliyun', 'azure-cn', 'tencent', 'aws-cn', 'unknown'])
-  .describe('云厂商：aliyun / azure-cn / tencent / aws-cn / unknown');
+  .enum(['huawei', 'azure-cn', 'tencent', 'aws-cn', 'unknown'])
+  .describe('云厂商：huawei / azure-cn / tencent / aws-cn / unknown');
 const riskLevel = z.enum(['critical', 'high', 'medium', 'low']).describe('风险等级');
 const assetStatus = z.enum(['online', 'offline', 'unknown']).describe('运行状态');
 const relationType = z

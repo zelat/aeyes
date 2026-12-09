@@ -41,7 +41,7 @@ export function Login() {
         </div>
 
         <h1>登录安全运营平台</h1>
-        <p className="login-sub">统一管理阿里云、Azure 中国云、腾讯云与 AWS 中国云的暴露面资产。</p>
+        <p className="login-sub">统一管理华为云、Azure 中国云、腾讯云与 AWS 中国云的暴露面资产。</p>
 
         <form className="login-form" onSubmit={submit}>
           <div className="field">

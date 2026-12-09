@@ -373,7 +373,7 @@ export function AssetDetail() {
 }
 
 function CLOUD_LABEL(cloud: string) {
-  if (cloud === 'aliyun') return '阿里云';
+  if (cloud === 'huawei') return '华为云';
   if (cloud === 'azure-cn') return 'Azure 中国云';
   if (cloud === 'tencent') return '腾讯云';
   return 'AWS 中国云';

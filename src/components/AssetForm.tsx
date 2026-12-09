@@ -37,8 +37,8 @@ function draftFromAsset(asset?: Asset, defaultType?: AssetType): AssetDraft {
   return {
     name: '',
     type: defaultType ?? 'web',
-    cloud: 'aliyun',
-    region: CLOUD_REGIONS.aliyun[0],
+    cloud: 'huawei',
+    region: CLOUD_REGIONS.huawei[0],
     risk: 'medium',
     status: 'online',
     owner: '张伟',

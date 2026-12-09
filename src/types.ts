@@ -1,4 +1,4 @@
-export type CloudProvider = 'aliyun' | 'azure-cn' | 'tencent' | 'aws-cn' | 'unknown';
+export type CloudProvider = 'huawei' | 'azure-cn' | 'tencent' | 'aws-cn' | 'unknown';
 
 export type AssetType =
   | 'web'

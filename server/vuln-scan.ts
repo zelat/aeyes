@@ -395,7 +395,7 @@ export function getVulnCatalog(): VulnCatalog {
   };
 }
 
-const CLOUD_KEYS: CloudProvider[] = ['aliyun', 'azure-cn', 'tencent', 'aws-cn', 'unknown'];
+const CLOUD_KEYS: CloudProvider[] = ['huawei', 'azure-cn', 'tencent', 'aws-cn', 'unknown'];
 
 function emptySeverity(): VulnSeverityCounts {
   return { critical: 0, high: 0, medium: 0, low: 0, total: 0 };

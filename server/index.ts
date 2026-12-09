@@ -99,7 +99,7 @@ const ASSET_TYPES = [
   'firewall',
   'waf',
 ];
-const CLOUDS = ['aliyun', 'azure-cn', 'tencent', 'aws-cn', 'unknown'];
+const CLOUDS = ['huawei', 'azure-cn', 'tencent', 'aws-cn', 'unknown'];
 const RISKS = ['critical', 'high', 'medium', 'low'];
 const STATUSES = ['online', 'offline', 'unknown'];
 const RELATION_TYPES = ['serves', 'resolves', 'binds', 'opens', 'protects', 'manages'];
