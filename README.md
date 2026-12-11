@@ -831,6 +831,56 @@ docker compose up -d
 - 数据库文件损坏：先备份 `aeyes-data` 卷，再考虑清理 `exposure.db-wal` / `exposure.db-shm` 或执行 `/api/reset`；
 - 自定义 bind mount 覆盖 `/app/data`：确保 UID 1000 对目录可写，SELinux 环境追加 `:Z`。
 
+### 8.19 WAL 回退到 DELETE 后仍报 `disk I/O error`
+
+API 启动时会执行 SQLite 写入探测。根据日志区分两类问题：
+
+```text
+SQLite 写入探测失败: ...
+```
+
+说明目录普通文件可写，但 SQLite 无法创建或写入数据库。通常是 `/app/data` 位于 NFS/CIFS/SMB、虚拟机共享目录、只读挂载或存在底层 I/O 错误。检查实际挂载类型：
+
+```bash
+docker inspect aeyes-api --format '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} RW={{.RW}}{{"\n"}}{{end}}'
+findmnt -T "$(docker inspect aeyes-data --format '{{.Mountpoint}}')"
+```
+
+若类型为 `nfs`、`cifs`、`9p`、`vboxsf`、`fuse` 或宿主机网络路径，请改为宿主机本地磁盘上的 Docker 命名卷。
+
+如果日志显示 `[db] journal_mode=delete`，随后报：
+
+```text
+SQLite 表结构初始化失败: ...
+```
+
+说明写入探测已通过，问题集中在现有数据库文件或 `-wal` / `-shm`，或被其他容器占用。先确认没有旧容器共享该卷：
+
+```bash
+docker ps --filter volume=aeyes-data
+```
+
+备份并重建数据库：
+
+```bash
+docker compose stop api mcp
+
+# 备份整个数据卷到当前目录
+docker run --rm -u 0 -v aeyes-data:/data -v "$PWD:/backup" \
+  --entrypoint sh aeyes-exposure:latest \
+  -c 'tar czf /backup/aeyes-data-$(date +%s).tgz -C /data .'
+
+# 保留旧文件用于恢复，清理 WAL/SHM 后重建
+docker run --rm -u 0 -v aeyes-data:/data --entrypoint sh aeyes-exposure:latest -c '
+  mv /data/exposure.db /data/exposure.db.bad
+  rm -f /data/exposure.db-wal /data/exposure.db-shm'
+
+docker compose up -d
+docker compose logs api | grep '\[db\]'
+```
+
+注意：最后一步会创建空库并重新写入内置演示数据，原有业务数据需从备份中恢复。
+
 ---
 
 ## 9. 开发与测试

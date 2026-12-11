@@ -4,6 +4,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  statSync,
   statfsSync,
   unlinkSync,
   writeFileSync,
@@ -66,13 +67,31 @@ function databaseContext(): string {
   return parts.join(', ');
 }
 
+function databaseFilesContext(): string {
+  return ['', '-wal', '-shm']
+    .map((suffix) => `${DB_FILE}${suffix}`)
+    .filter((file) => existsSync(file))
+    .map((file) => {
+      try {
+        const stats = statSync(file);
+        return `${file}(size=${stats.size}, mode=${(stats.mode & 0o777).toString(8)}, uid=${stats.uid})`;
+      } catch {
+        return file;
+      }
+    })
+    .join(', ');
+}
+
 function assertDatabaseWritable(): void {
   const probe = join(DB_DIR, `.aeyes-write-${process.pid}`);
   try {
     writeFileSync(probe, Buffer.alloc(4096));
     unlinkSync(probe);
-    if (existsSync(DB_FILE)) {
-      accessSync(DB_FILE, constants.R_OK | constants.W_OK);
+    for (const suffix of ['', '-wal', '-shm']) {
+      const file = `${DB_FILE}${suffix}`;
+      if (existsSync(file)) {
+        accessSync(file, constants.R_OK | constants.W_OK);
+      }
     }
   } catch (error) {
     try {
@@ -85,6 +104,38 @@ function assertDatabaseWritable(): void {
         '请确认 /app/data 可写、数据卷非只读，且磁盘空间充足。',
       { cause: error },
     );
+  }
+}
+
+function assertSqliteWritable(): void {
+  const probeFile = join(DB_DIR, `.aeyes-sqlite-${process.pid}-${Date.now()}.db`);
+  let probe: DatabaseSync | undefined;
+  try {
+    probe = new DatabaseSync(probeFile);
+    probe.exec('PRAGMA journal_mode = DELETE;');
+    probe.exec('CREATE TABLE probe (id INTEGER PRIMARY KEY, value TEXT);');
+    probe.exec("INSERT INTO probe (value) VALUES ('ok');");
+  } catch (error) {
+    throw new Error(
+      `SQLite 写入探测失败: ${databaseContext()}。` +
+        '目录普通文件可写，但 SQLite 无法创建或写入数据库；' +
+        '通常是网络/共享文件系统、只读挂载、存储 I/O 错误或不支持 SQLite 锁。' +
+        '请改用宿主机本地磁盘上的 Docker 命名卷。',
+      { cause: error },
+    );
+  } finally {
+    try {
+      probe?.close();
+    } catch {
+      // 写入失败时 close 可能再次抛错，保留原始错误
+    }
+    for (const suffix of ['', '-wal', '-shm']) {
+      try {
+        unlinkSync(`${probeFile}${suffix}`);
+      } catch {
+        // 探测文件可能未创建
+      }
+    }
   }
 }
 
@@ -146,13 +197,15 @@ try {
   );
 }
 assertDatabaseWritable();
+assertSqliteWritable();
 
 export const db = new DatabaseSync(DB_FILE);
 configureJournalMode(db);
 logJournalMode(db);
 db.exec('PRAGMA foreign_keys = ON;');
 
-db.exec(`
+try {
+  db.exec(`
   CREATE TABLE IF NOT EXISTS assets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -229,6 +282,15 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 `);
+
+} catch (error) {
+  throw new Error(
+    `SQLite 表结构初始化失败: ${databaseContext()}。现有文件: ${databaseFilesContext()}。` +
+      '若写入探测已通过，通常是数据库文件或 -wal/-shm 损坏、被其他容器占用，' +
+      '或文件系统不支持 SQLite 锁定。请先备份数据卷，再恢复或重建数据库。',
+    { cause: error },
+  );
+}
 
 // 兼容旧库：为审计流水补充操作人字段
 const auditColumns = db.prepare('PRAGMA table_info(audit)').all() as unknown as { name: string }[];
