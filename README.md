@@ -39,7 +39,7 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 | 漏洞扫描 | 基于资产指纹与内置 POC 目录进行异步漏洞匹配，支持暂停、恢复、终止、删除任务，结果持久化 |
 | 云账号管理 | 华为云 / Azure 中国云 / 腾讯云 / AWS 中国云凭证探测与同步入口（适配器骨架，见 1.4 说明） |
 | 审计日志 | 记录登录、资产增删改、关系变更、扫描、重置等操作及操作人 |
-| 登录鉴权 | JWT 会话（默认 12 小时）、bcrypt 密码哈希、登录失败限流（15 分钟 5 次） |
+| 登录鉴权 | 本地账号 + Microsoft Entra ID (AAD) 单点登录、JWT 会话（默认 12 小时）、服务端会话撤销、bcrypt 密码哈希、登录失败限流（15 分钟 5 次） |
 | MCP 服务 | 将 27 个 REST 能力封装为 MCP 工具，按 `read` / `write` / `scan` 权限动态过滤，支持 Streamable HTTP 与 stdio |
 
 ### 1.2 应用场景
@@ -56,6 +56,7 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 - **默认 HTTPS**：首次启动自动生成自签名开发证书并持久化，可替换为自有证书。
 - **双进程架构**：业务 API 与 MCP 服务可独立启动、独立重启、独立扩容。
 - **权限最小化**：MCP 工具按客户端 scope 注册，未授权工具在协议层不可见。
+- **企业级 SSO**：支持 Microsoft Entra ID OAuth 2.0 / OIDC 登录，校验 ID Token 与 Access Token，映射 AAD 应用角色 / 安全组，并支持单点登出。
 - **容器化交付**：同一镜像启动 `api` 与 `mcp` 两个容器，命名卷持久化，网络隔离，内置健康检查。
 
 ### 1.4 当前实现边界
@@ -108,6 +109,7 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 | zod | 4.6.7 | MCP 参数 Schema 与校验 |
 | bcryptjs | 3.0.2 | 密码哈希 |
 | jsonwebtoken | 9.0.2 | JWT 会话 |
+| jose | 6.3.1 | OIDC / AAD 令牌签名与声明校验 |
 | selfsigned | 5.5.0 | 自签名证书生成 |
 | three | 0.187.0 | 三维资产拓扑 |
 | lucide-react | 0.468.0 | 图标库 |
@@ -382,6 +384,29 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 | `8788` | 所有模式 | HTTP → HTTPS 重定向（Docker 默认不对外发布） |
 | `8790` | 所有模式 | MCP Streamable HTTP |
 
+### 4.5 Microsoft Entra ID 单点登录
+
+AAD 登录默认关闭。启用时至少配置：
+
+```dotenv
+AAD_ENABLED=true
+AAD_TENANT_ID=<租户 ID>
+AAD_CLIENT_ID=<应用客户端 ID>
+AAD_CLIENT_SECRET=<客户端密钥>
+AAD_REDIRECT_URI=https://<host>:8787/api/auth/aad/callback
+AAD_POST_LOGOUT_REDIRECT_URI=https://<host>/
+AAD_ADMIN_ROLES=Aeyes.Admin
+AAD_ANALYST_ROLES=Aeyes.Analyst
+AAD_DEFAULT_ROLE=analyst
+```
+
+- 回调地址必须与 Entra 应用注册中的 Web 重定向 URI 完全一致；
+- 系统校验 ID Token 的签名、issuer、audience、exp/nbf、nonce 与 azp，并校验 Access Token 的签名、issuer、audience 与有效期；
+- 支持应用角色与安全组映射、允许组白名单、自动开户、服务端会话撤销与单点登出；
+- 反向代理终止 TLS 时设置 `TRUST_PROXY=1`。
+
+完整配置项、应用注册步骤与异常处理见 [AAD 单点登录接入指南](docs/aad-sso.md)。
+
 ---
 
 ## 5. 目录结构
@@ -402,6 +427,7 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 ├── strings.json              # 文本统计/字典数据，应用运行时不依赖
 ├── docs/
 │   ├── docker-deployment.md  # Docker Compose 部署、备份、运维与安全指南
+│   ├── aad-sso.md            # Microsoft Entra ID 应用注册、SSO 配置与异常处理
 │   ├── mcp.md                # MCP 服务实现、工具清单与故障排查
 │   └── mcp-integration.md    # 第三方 AI 接入配置与调用示例
 ├── src/                      # React 前端
@@ -433,7 +459,10 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 ├── server/                   # Express 业务 API 与 MCP 服务
 │   ├── index.ts              # API 入口、路由注册、静态托管、HTTPS/端口启动
 │   ├── db.ts                 # SQLite 建表、CRUD、种子数据与默认管理员
-│   ├── auth.ts               # 登录、JWT 签发/校验、限流、管理员校验
+│   ├── auth.ts               # 本地登录、JWT 签发/校验、限流、服务端会话校验
+│   ├── aad.ts                # AAD 登录、OIDC 回调、令牌校验、角色映射与单点登出
+│   ├── aad-core.ts           # ID/Access Token 校验与 AAD 角色映射核心逻辑
+│   ├── sessions.ts           # 服务端会话、AAD state/nonce 与一次性登录码存储
 │   ├── tls.ts                # 证书加载与自签名证书生成
 │   ├── fofa.ts               # FOFA 检索代理、节流、重试、错误映射
 │   ├── scan-process.ts       # 扫描结果去重、影子资产入库、报告生成
@@ -467,8 +496,13 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/health` | 健康检查（返回资产/关系数量、HTTPS 状态） |
-| `POST` | `/api/auth/login` | 登录并获取 JWT |
+| `POST` | `/api/auth/login` | 本地账号登录并获取 JWT |
+| `GET` | `/api/auth/providers` | 获取可用登录方式（本地 / AAD） |
+| `GET` | `/api/auth/aad/login` | 发起 Microsoft Entra ID 登录 |
+| `GET` | `/api/auth/aad/callback` | AAD OIDC 回调（仅由 Entra 调用） |
+| `POST` | `/api/auth/aad/exchange` | 使用一次性 Cookie 兑换系统 JWT |
 | `GET` | `/api/auth/me` | 当前用户 |
+| `POST` | `/api/auth/logout` | 注销服务端会话，AAD 会话返回单点登出地址 |
 | `GET/POST` | `/api/assets` | 资产列表 / 新增 |
 | `GET/PUT/DELETE` | `/api/assets/:id` | 资产详情 / 更新 / 删除 |
 | `GET/POST` | `/api/relations` | 关联关系列表 / 新增 |
@@ -488,7 +522,7 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 | `GET/DELETE` | `/api/vuln/tasks/:id` | 任务详情 / 删除 |
 | `POST` | `/api/vuln/tasks/:id/{pause,resume,stop}` | 暂停 / 恢复 / 终止任务 |
 
-除 `/api/health` 与 `/api/auth/login` 外，所有接口均需 `Authorization: Bearer <JWT>`。
+除 `/api/health`、`/api/auth/login`、`/api/auth/providers` 与 `/api/auth/aad/*` 外，所有接口均需 `Authorization: Bearer <JWT>`。系统 JWT 携带服务端会话 ID，注销后立即失效。
 
 ### 6.2 MCP 服务（默认 `http://127.0.0.1:8790`）
 
@@ -696,6 +730,35 @@ docker compose exec api node -e "fetch('https://fofa.info').then(r=>console.log(
 
 服务启动时会调用 `recoverVulnTasks()` 将未完成的任务标记为中断，避免任务永久停留在运行态。重新创建任务即可；历史结果仍保存在 `vuln_scan_tasks` 表中。
 
+### 8.15 AAD 登录按钮不显示或登录失败
+
+- 确认 `AAD_ENABLED=true`，并执行 `docker compose up -d --force-recreate api` 让配置生效；
+- `GET /api/auth/providers` 应返回 `aad.enabled=true`、`aad.configured=true`；
+- 回调失败时登录页会显示错误码，常见原因包括回调地址不一致（`AADSTS50011`）、客户端密钥错误或过期、角色 / 组未映射；
+- 完整排查表见 [AAD 单点登录接入指南](docs/aad-sso.md) 第 6 节。
+
+### 8.16 启动报 `Cannot read package config /app/package.json: permission denied`
+
+容器以非 root 用户 `node` 运行。如果宿主机上的 `package.json` 是 `600` 或 root 属主，Docker 构建时会保留该模式，导致容器内无法读取。
+
+```bash
+# 检查宿主机文件权限
+stat -c '%a %U:%G %n' package.json package-lock.json
+
+# 修正为当前用户可读写（不要使用 777）
+sudo chown -R "$USER":"$USER" .
+chmod -R u+rwX .
+```
+
+当前 Dockerfile 已使用 `COPY --chown=node:node` 并显式执行 `chmod a+rX`，正常情况下重新构建即可修复：
+
+```bash
+docker compose build --no-cache api
+docker compose up -d --force-recreate api mcp
+```
+
+如果自定义了 `/app` 的 bind mount，请移除该挂载或确保挂载目录对 UID 1000 可读；SELinux 环境可追加 `:Z` 挂载选项。
+
 ---
 
 ## 9. 开发与测试
@@ -709,6 +772,12 @@ npm run build
 
 # MCP 集成测试（会启动临时数据库、API 与 MCP 服务）
 npm run test:mcp
+
+# AAD 令牌校验、无效令牌与权限映射测试
+npm run test:aad
+
+# AAD HTTP 集成测试：模拟 OIDC 提供方，覆盖登录、回调、兑换、登出与权限不足
+npm run test:aad:integration
 ```
 
 开发约定：
@@ -723,6 +792,7 @@ npm run test:mcp
 ## 10. 相关文档
 
 - [Docker Compose 部署指南](docs/docker-deployment.md)：架构、配置、数据备份、网络隔离、安全加固与运维。
+- [AAD 单点登录接入指南](docs/aad-sso.md)：Entra ID 应用注册、OIDC 流程、角色映射、单点登出与异常处理。
 - [MCP 服务说明](docs/mcp.md)：模块职责、工具清单、自动发现、参数校验与故障排查。
 - [第三方 AI 接入文档](docs/mcp-integration.md)：鉴权、客户端配置、调用示例与接入检查清单。
 - [`.env.example`](.env.example)：全部环境变量及默认值。
@@ -739,6 +809,7 @@ npm run test:mcp
 4. 浏览器侧使用 HTTPS；MCP 对外暴露时必须置于 TLS 反向代理之后，并增加 IP 白名单与速率限制。
 5. 防火墙仅放行必要的 `8787`、`8790`；仅本机使用时将端口绑定到 `127.0.0.1`。
 6. 不要在公网直接暴露 MCP 的明文 HTTP 端口。
+7. 启用 AAD 时强制 HTTPS，妥善保管客户端密钥并定期轮换；按最小权限分配应用角色或安全组，避免授予过宽的 Graph 权限。
 
 ### 11.2 贡献
 

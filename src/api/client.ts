@@ -20,13 +20,24 @@ import type {
 } from '../types';
 
 const BASE = '/api';
-const TOKEN_KEY = 'aeyes.token';
+export const TOKEN_KEY = 'aeyes.token';
 
 export interface SessionUser {
   id: string;
   username: string;
   name: string;
   role: 'admin' | 'analyst';
+  authProvider?: 'local' | 'aad';
+  email?: string;
+}
+
+export interface AuthProviders {
+  local: boolean;
+  aad: {
+    enabled: boolean;
+    configured: boolean;
+    label: string;
+  };
 }
 
 export function getToken(): string | null {
@@ -47,7 +58,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const response = await fetch(`${BASE}${path}`, { ...init, headers });
-  if (response.status === 401 && path !== '/auth/login') {
+  if (response.status === 401 && path !== '/auth/login' && path !== '/auth/aad/exchange') {
     clearToken();
     window.dispatchEvent(new Event('auth:unauthorized'));
   }
@@ -80,6 +91,12 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => request<{ user: SessionUser }>('/auth/me'),
+  authProviders: () => request<AuthProviders>('/auth/providers'),
+  exchangeAadLogin: () =>
+    request<{ token: string; expiresIn: number; user: SessionUser }>('/auth/aad/exchange', {
+      method: 'POST',
+    }),
+  logout: () => request<{ ok: boolean; logoutUrl?: string }>('/auth/logout', { method: 'POST' }),
 
   listAssets: () => request<Asset[]>('/assets'),
   createAsset: (draft: AssetDraft) =>

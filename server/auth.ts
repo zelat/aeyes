@@ -2,12 +2,15 @@ import type { RequestHandler } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { findUserByUsername, readMeta, writeMeta } from './db';
+import { getSession, SESSION_TTL_SECONDS } from './sessions';
 
 export interface SessionUser {
   id: string;
   username: string;
   name: string;
   role: 'admin' | 'analyst';
+  authProvider?: 'local' | 'aad';
+  email?: string;
 }
 
 declare global {
@@ -15,11 +18,12 @@ declare global {
   namespace Express {
     interface Request {
       user?: SessionUser;
+      sessionId?: string;
     }
   }
 }
 
-const TOKEN_TTL_SECONDS = 12 * 60 * 60;
+const TOKEN_TTL_SECONDS = SESSION_TTL_SECONDS;
 
 function jwtSecret(): string {
   const stored = readMeta<string>('jwt_secret');
@@ -29,9 +33,16 @@ function jwtSecret(): string {
   return secret;
 }
 
-export function issueToken(user: SessionUser): { token: string; expiresIn: number } {
+export function issueToken(user: SessionUser, sessionId: string): { token: string; expiresIn: number } {
   const token = jwt.sign(
-    { sub: user.id, username: user.username, name: user.name, role: user.role },
+    {
+      sub: user.id,
+      username: user.username,
+      name: user.name,
+      role: user.role,
+      sid: sessionId,
+      idp: user.authProvider ?? 'local',
+    },
     jwtSecret(),
     { expiresIn: TOKEN_TTL_SECONDS },
   );
@@ -41,8 +52,16 @@ export function issueToken(user: SessionUser): { token: string; expiresIn: numbe
 export function verifyCredentials(username: string, password: string): SessionUser | null {
   const record = findUserByUsername(username.trim());
   if (!record) return null;
+  if (record.authProvider !== 'local' || !record.passwordHash) return null;
   if (!bcrypt.compareSync(password, record.passwordHash)) return null;
-  return { id: record.id, username: record.username, name: record.name, role: record.role };
+  return {
+    id: record.id,
+    username: record.username,
+    name: record.name,
+    role: record.role,
+    authProvider: 'local',
+    email: record.email,
+  };
 }
 
 export const requireAuth: RequestHandler = (req, res, next) => {
@@ -53,18 +72,15 @@ export const requireAuth: RequestHandler = (req, res, next) => {
     return;
   }
   try {
-    const payload = jwt.verify(token, jwtSecret()) as jwt.JwtPayload & {
-      sub?: string;
-      username?: string;
-      name?: string;
-      role?: 'admin' | 'analyst';
-    };
-    req.user = {
-      id: String(payload.sub ?? ''),
-      username: payload.username ?? '',
-      name: payload.name ?? '',
-      role: payload.role === 'admin' ? 'admin' : 'analyst',
-    };
+    const payload = jwt.verify(token, jwtSecret()) as jwt.JwtPayload & { sid?: string };
+    const sessionId = String(payload.sid ?? '');
+    const session = getSession(sessionId);
+    if (!session) {
+      res.status(401).json({ error: '会话已失效，请重新登录' });
+      return;
+    }
+    req.user = session.user;
+    req.sessionId = session.id;
     next();
   } catch {
     res.status(401).json({ error: '登录凭证无效或已过期' });

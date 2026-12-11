@@ -28,6 +28,9 @@ export interface UserRecord {
   name: string;
   role: 'admin' | 'analyst';
   passwordHash: string;
+  email?: string;
+  authProvider: 'local' | 'aad';
+  externalId?: string;
   createdAt: string;
 }
 
@@ -123,6 +126,23 @@ const auditColumns = db.prepare('PRAGMA table_info(audit)').all() as unknown as 
 if (!auditColumns.some((column) => column.name === 'actor')) {
   db.exec('ALTER TABLE audit ADD COLUMN actor TEXT');
 }
+
+// 兼容旧库：为企业目录用户补充来源与外部标识字段
+const userColumns = db.prepare('PRAGMA table_info(users)').all() as unknown as { name: string }[];
+if (!userColumns.some((column) => column.name === 'email')) {
+  db.exec('ALTER TABLE users ADD COLUMN email TEXT');
+}
+if (!userColumns.some((column) => column.name === 'auth_provider')) {
+  db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'local'");
+}
+if (!userColumns.some((column) => column.name === 'external_id')) {
+  db.exec('ALTER TABLE users ADD COLUMN external_id TEXT');
+}
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external
+  ON users(auth_provider, external_id)
+  WHERE external_id IS NOT NULL
+`);
 
 // 兼容旧库：将历史「域名」资产按名称标签数拆分为主域名 / 子域名
 db.prepare(`
@@ -688,7 +708,7 @@ export function seedDatabase(force = false): StoreState {
       insertRelation.run(relation.id, relation.sourceId, relation.targetId, relation.type, relation.note ?? null);
     });
     const insertAudit = db.prepare(
-      'INSERT INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT OR IGNORE INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
     );
     seed.audit.forEach((entry) => {
       insertAudit.run(entry.id, entry.action, entry.assetName, entry.assetType, entry.detail, entry.at, entry.actor ?? '系统');
@@ -725,7 +745,17 @@ export function findUserByUsername(username: string): UserRecord | undefined {
   const row = db
     .prepare('SELECT * FROM users WHERE username = ?')
     .get(username) as unknown as
-    | { id: string; username: string; name: string; role: string; password_hash: string; created_at: string }
+    | {
+        id: string;
+        username: string;
+        name: string;
+        role: string;
+        password_hash: string;
+        email: string | null;
+        auth_provider: string | null;
+        external_id: string | null;
+        created_at: string;
+      }
     | undefined;
   if (!row) return undefined;
   return {
@@ -734,6 +764,79 @@ export function findUserByUsername(username: string): UserRecord | undefined {
     name: row.name,
     role: row.role as UserRecord['role'],
     passwordHash: row.password_hash,
+    email: row.email ?? undefined,
+    authProvider: row.auth_provider === 'aad' ? 'aad' : 'local',
+    externalId: row.external_id ?? undefined,
     createdAt: row.created_at,
   };
+}
+
+export function findExternalUser(provider: 'aad', externalId: string): UserRecord | undefined {
+  const row = db
+    .prepare('SELECT username FROM users WHERE auth_provider = ? AND external_id = ?')
+    .get(provider, externalId) as unknown as { username: string } | undefined;
+  return row ? findUserByUsername(row.username) : undefined;
+}
+
+export interface ExternalUserInput {
+  provider: 'aad';
+  externalId: string;
+  username: string;
+  name: string;
+  email?: string;
+  role: UserRecord['role'];
+}
+
+/**
+ * 创建或更新企业目录用户。
+ * 以 (auth_provider, external_id) 作为稳定标识，避免邮箱或显示名变更导致重复账号。
+ */
+export function upsertExternalUser(input: ExternalUserInput): UserRecord {
+  const existing = db
+    .prepare('SELECT * FROM users WHERE auth_provider = ? AND external_id = ?')
+    .get(input.provider, input.externalId) as unknown as { id: string } | undefined;
+
+  if (existing) {
+    db.prepare('UPDATE users SET name = ?, email = ?, role = ? WHERE id = ?').run(
+      input.name,
+      input.email ?? null,
+      input.role,
+      existing.id,
+    );
+    const record = findUserByUsernameById(existing.id);
+    if (record) return record;
+  }
+
+  let username = input.username;
+  let suffix = 1;
+  while (findUserByUsername(username)) {
+    username = `${input.username}#${input.provider}${suffix > 1 ? suffix : ''}`;
+    suffix += 1;
+  }
+
+  const id = uid('user');
+  const createdAt = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO users (id, username, name, role, password_hash, email, auth_provider, external_id, created_at)
+     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`,
+  ).run(id, username, input.name, input.role, input.email ?? null, input.provider, input.externalId, createdAt);
+
+  return {
+    id,
+    username,
+    name: input.name,
+    role: input.role,
+    passwordHash: '',
+    email: input.email,
+    authProvider: input.provider,
+    externalId: input.externalId,
+    createdAt,
+  };
+}
+
+function findUserByUsernameById(id: string): UserRecord | undefined {
+  const row = db.prepare('SELECT username FROM users WHERE id = ?').get(id) as unknown as
+    | { username: string }
+    | undefined;
+  return row ? findUserByUsername(row.username) : undefined;
 }

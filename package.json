@@ -13,13 +13,16 @@
     "start": "tsx --env-file-if-exists=.env server/index.ts",
     "mcp": "tsx --env-file-if-exists=.env server/mcp/index.ts",
     "mcp:stdio": "tsx --env-file-if-exists=.env server/mcp/index.ts --stdio",
-    "test:mcp": "tsx --test server/mcp/__tests__/discovery.test.ts server/mcp/__tests__/mcp.test.ts"
+    "test:mcp": "tsx --test server/mcp/__tests__/discovery.test.ts server/mcp/__tests__/mcp.test.ts",
+    "test:aad": "tsx --test server/aad-core.test.ts",
+    "test:aad:integration": "NODE_OPTIONS=--experimental-sqlite tsx --test server/aad-integration.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "jose": "^6.3.1",
     "jsonwebtoken": "^9.0.2",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",

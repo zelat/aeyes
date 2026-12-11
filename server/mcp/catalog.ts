@@ -415,6 +415,17 @@ export const TOOL_CATALOG: CatalogTool[] = [
     excludeReason: '禁止第三方 AI 直接换取控制台登录凭证',
   },
   {
+    name: 'logout',
+    title: '注销会话（不对第三方开放）',
+    description: '注销当前服务账号会话；MCP 自身使用该接口会破坏后续调用，不向第三方 AI 暴露。',
+    method: 'POST',
+    path: '/api/auth/logout',
+    scopes: ['write'],
+    input: {},
+    exclude: true,
+    excludeReason: '注销 MCP 上游会话会导致后续工具调用失败',
+  },
+  {
     name: 'reset_database',
     title: '重置演示数据（不对第三方开放）',
     description: '清空并恢复内置演示数据，属于管理员破坏性操作，不通过 MCP 暴露。',

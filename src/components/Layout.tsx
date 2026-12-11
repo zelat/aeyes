@@ -158,9 +158,9 @@ export function Layout() {
             <div className="avatar">{user?.name.slice(0, 1) ?? '—'}</div>
             <div className="user-chip">
               <strong>{user?.name ?? '未登录'}</strong>
-              <span>安全运营 · {user?.role === 'admin' ? '管理员' : '分析员'}</span>
+              <span>{user?.authProvider === 'aad' ? 'Microsoft Entra ID' : '安全运营'} · {user?.role === 'admin' ? '管理员' : '分析员'}</span>
             </div>
-            <button className="icon-btn" title="退出登录" onClick={logout} aria-label="退出登录">
+            <button className="icon-btn" title="退出登录" onClick={() => void logout()} aria-label="退出登录">
               <LogOut size={14} />
             </button>
           </div>

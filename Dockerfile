@@ -18,15 +18,20 @@ ENV NODE_ENV=production \
     MCP_HTTP_PORT=8790
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+COPY --chown=node:node package.json package-lock.json ./
+RUN chmod 0644 package.json package-lock.json \
+    && npm ci --omit=dev \
+    && npm cache clean --force
 
-COPY --from=build /app/dist ./dist
-COPY server ./server
-COPY src ./src
-COPY docker/healthcheck.mjs ./docker/healthcheck.mjs
+COPY --chown=node:node --from=build /app/dist ./dist
+COPY --chown=node:node server ./server
+COPY --chown=node:node src ./src
+COPY --chown=node:node docker/healthcheck.mjs ./docker/healthcheck.mjs
 
-RUN mkdir -p /app/data && chown -R node:node /app/data
+# 显式修正权限，避免宿主机文件为 600/root 属主时容器内 node 用户无法读取
+RUN chmod -R a+rX /app/dist /app/server /app/src /app/docker \
+    && mkdir -p /app/data \
+    && chown -R node:node /app/data
 
 USER node
 EXPOSE 8787 8788 8790

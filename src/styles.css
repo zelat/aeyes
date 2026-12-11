@@ -2656,6 +2656,46 @@ table.data-table {
   cursor: progress;
 }
 
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 12px;
+  color: var(--fg-subtle);
+  font-size: 10px;
+  font-family: var(--font-mono);
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--surface-divider);
+}
+
+.login-aad {
+  height: 36px;
+  width: 100%;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12.5px;
+  text-decoration: none;
+  border: 1px solid var(--surface-border);
+  background: var(--surface-subtle);
+  color: var(--fg-primary);
+}
+
+.login-aad:hover {
+  border-color: var(--brand-border);
+  background: var(--surface-hover);
+}
+
+.login-aad.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .login-foot {
   display: flex;
   align-items: center;

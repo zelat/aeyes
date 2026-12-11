@@ -53,6 +53,8 @@ import {
   requireAuth,
   verifyCredentials,
 } from './auth';
+import { buildAadLogoutUrl, registerAadRoutes } from './aad';
+import { createSession, revokeSession } from './sessions';
 import { loadTls } from './tls';
 
 const PORT = Number(process.env.PORT ?? 8787);
@@ -60,6 +62,10 @@ const HTTP_PORT = Number(process.env.HTTP_PORT ?? 8788);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const tls = await loadTls();
 const app = express();
+
+if (process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+}
 
 app.disable('x-powered-by');
 app.use(cors());
@@ -213,7 +219,8 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   clearLoginFailures(key);
-  const { token, expiresIn } = issueToken(user);
+  const session = createSession(user, { idp: 'local' });
+  const { token, expiresIn } = issueToken(user, session.id);
   addAudit({
     action: 'login',
     assetName: user.name,
@@ -224,11 +231,20 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ token, expiresIn, user });
 });
 
+// ── AAD / OIDC 登录（公开路由）──────────────────────────────
+registerAadRoutes(app);
+
 // ── 以下接口需要登录 ────────────────────────────────────────
 app.use('/api', requireAuth);
 
 app.get('/api/auth/me', (req, res) => {
   res.json({ user: req.user });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  if (req.sessionId) revokeSession(req.sessionId);
+  const logoutUrl = req.user?.authProvider === 'aad' ? await buildAadLogoutUrl() : undefined;
+  res.json({ ok: true, logoutUrl });
 });
 
 // ── 资产 CRUD ───────────────────────────────────────────────
