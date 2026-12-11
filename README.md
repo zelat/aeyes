@@ -794,6 +794,26 @@ docker compose ps -a          # data-init 应为 Exited (0)
 docker compose logs data-init
 ```
 
+API 启动时会预检数据库目录是否可写，并在 WAL 不可用时自动回退到 `DELETE` 日志模式，日志中会输出：
+
+```text
+[db] WAL 不可用，回退到 DELETE 日志模式: disk I/O error
+[db] journal_mode=delete, file=/app/data/exposure.db, dir=/app/data, uid=1000, gid=1000, free=...
+```
+
+也可以在 `.env` 中强制指定日志模式，网络文件系统建议直接使用 `delete`：
+
+```dotenv
+DB_JOURNAL_MODE=delete
+```
+
+修改后重建 API：
+
+```bash
+docker compose up -d --force-recreate api
+docker compose logs api | grep '\[db\]'
+```
+
 如需手工修复：
 
 ```bash
@@ -805,7 +825,7 @@ docker compose up -d
 
 其他常见原因：
 
-- 数据目录位于 NFS / CIFS / SMB：WAL 依赖共享内存，建议改用本地磁盘或 Docker 命名卷；
+- 数据目录位于 NFS / CIFS / SMB：WAL 依赖共享内存，请设置 `DB_JOURNAL_MODE=delete`，或改用本地磁盘 / Docker 命名卷；
 - 文件系统或 Docker 卷为只读：检查 `docker inspect` 的 `RW` 字段与宿主机挂载参数；
 - 磁盘空间不足：`df -h` 确认剩余空间；
 - 数据库文件损坏：先备份 `aeyes-data` 卷，再考虑清理 `exposure.db-wal` / `exposure.db-shm` 或执行 `/api/reset`；

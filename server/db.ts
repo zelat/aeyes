@@ -1,6 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  statfsSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import { createSeedState, CLOUD_ACCOUNTS } from '../src/data/seed';
 import type {
@@ -37,10 +45,111 @@ export interface UserRecord {
 export type AssetInput = Omit<AssetDraft, 'tags'> & { tags: string[] };
 
 const DB_FILE = process.env.DB_FILE ?? resolve(process.cwd(), 'data', 'exposure.db');
-mkdirSync(dirname(DB_FILE), { recursive: true });
+const DB_DIR = dirname(DB_FILE);
+const JOURNAL_MODE = (process.env.DB_JOURNAL_MODE ?? 'auto').trim().toLowerCase();
+
+function runtimeIdentity(): string {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'n/a';
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 'n/a';
+  return `uid=${uid}, gid=${gid}`;
+}
+
+function databaseContext(): string {
+  const parts = [`file=${DB_FILE}`, `dir=${DB_DIR}`, runtimeIdentity()];
+  try {
+    const stats = statfsSync(DB_DIR);
+    const freeMb = Math.floor((Number(stats.bavail) * Number(stats.bsize)) / 1024 / 1024);
+    parts.push(`free=${freeMb}MB`);
+  } catch {
+    // 文件系统信息不可用时忽略，错误信息仍包含路径与运行用户
+  }
+  return parts.join(', ');
+}
+
+function assertDatabaseWritable(): void {
+  const probe = join(DB_DIR, `.aeyes-write-${process.pid}`);
+  try {
+    writeFileSync(probe, Buffer.alloc(4096));
+    unlinkSync(probe);
+    if (existsSync(DB_FILE)) {
+      accessSync(DB_FILE, constants.R_OK | constants.W_OK);
+    }
+  } catch (error) {
+    try {
+      unlinkSync(probe);
+    } catch {
+      // 探测文件未创建或已删除
+    }
+    throw new Error(
+      `数据库路径不可写: ${databaseContext()}。` +
+        '请确认 /app/data 可写、数据卷非只读，且磁盘空间充足。',
+      { cause: error },
+    );
+  }
+}
+
+function setJournalMode(database: DatabaseSync, mode: 'WAL' | 'DELETE'): void {
+  database.exec(`PRAGMA journal_mode = ${mode};`);
+}
+
+function configureJournalMode(database: DatabaseSync): void {
+  if (JOURNAL_MODE === 'delete') {
+    setJournalMode(database, 'DELETE');
+    return;
+  }
+  if (JOURNAL_MODE === 'wal') {
+    try {
+      setJournalMode(database, 'WAL');
+    } catch (error) {
+      throw new Error(
+        `无法启用 WAL 日志模式: ${databaseContext()}。` +
+          '请确认数据卷支持 WAL，或设置 DB_JOURNAL_MODE=delete。',
+        { cause: error },
+      );
+    }
+    return;
+  }
+
+  try {
+    setJournalMode(database, 'WAL');
+    return;
+  } catch (walError) {
+    console.warn(
+      `[db] WAL 不可用，回退到 DELETE 日志模式: ${(walError as Error).message}`,
+    );
+    try {
+      setJournalMode(database, 'DELETE');
+    } catch (fallbackError) {
+      throw new Error(
+        `SQLite 无法写入 ${databaseContext()}。` +
+          '请检查数据卷读写权限、磁盘空间，以及文件系统是否为 NFS/CIFS；' +
+          '网络文件系统建议设置 DB_JOURNAL_MODE=delete。',
+        { cause: fallbackError },
+      );
+    }
+  }
+}
+
+function logJournalMode(database: DatabaseSync): void {
+  const row = database.prepare('PRAGMA journal_mode').get() as
+    | { journal_mode?: string }
+    | undefined;
+  console.info(`[db] journal_mode=${row?.journal_mode ?? 'unknown'}, ${databaseContext()}`);
+}
+
+try {
+  mkdirSync(DB_DIR, { recursive: true });
+} catch (error) {
+  throw new Error(
+    `无法创建数据库目录: ${databaseContext()}。请检查目录权限与挂载配置。`,
+    { cause: error },
+  );
+}
+assertDatabaseWritable();
 
 export const db = new DatabaseSync(DB_FILE);
-db.exec('PRAGMA journal_mode = WAL;');
+configureJournalMode(db);
+logJournalMode(db);
 db.exec('PRAGMA foreign_keys = ON;');
 
 db.exec(`
