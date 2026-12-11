@@ -28,6 +28,9 @@ COPY --chown=node:node server ./server
 COPY --chown=node:node src ./src
 COPY --chown=node:node docker/healthcheck.mjs ./docker/healthcheck.mjs
 
+# 防止 .dockerignore 误排除种子数据，导致运行时 ERR_MODULE_NOT_FOUND
+RUN test -f /app/src/data/seed.ts || (echo "src/data/seed.ts missing from build context" >&2; exit 1)
+
 # 显式修正权限，避免宿主机文件为 600/root 属主时容器内 node 用户无法读取
 RUN chmod -R a+rX /app/dist /app/server /app/src /app/docker \
     && mkdir -p /app/data \

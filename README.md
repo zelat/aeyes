@@ -759,6 +759,58 @@ docker compose up -d --force-recreate api mcp
 
 如果自定义了 `/app` 的 bind mount，请移除该挂载或确保挂载目录对 UID 1000 可读；SELinux 环境可追加 `:Z` 挂载选项。
 
+### 8.17 启动报 `Cannot find module '/app/src/data/seed'`
+
+`.dockerignore` 中的目录规则误排除了 `src/data/seed.ts`，常见于使用 `data` 而不是 `/data` 的写法。此时全新构建的镜像缺少种子模块，而旧镜像可能因缓存仍然正常。
+
+```bash
+# 确认规则只排除根目录 data
+grep -n '^/data$' .dockerignore
+
+# 清理缓存后重新构建，确保种子文件进入镜像
+docker compose build --no-cache api
+docker compose up -d --force-recreate api mcp
+```
+
+当前 Dockerfile 会增加 `src/data/seed.ts` 存在性校验，文件缺失时构建会直接失败并给出明确提示，而不是等到运行时才报错。
+
+### 8.18 启动报 `SQLITE_ERROR: disk I/O error`（`PRAGMA journal_mode = WAL`）
+
+API 以非 root 用户 `node`（UID 1000）运行。若 `aeyes-data` 卷由旧版本以 root 创建，或数据目录被只读/网络文件系统挂载，SQLite 无法写 WAL，会报 `errcode: 778, SQLITE_IOERR_WRITE`。
+
+先检查卷与挂载：
+
+```bash
+docker inspect aeyes-data --format '{{.Mountpoint}}'
+docker compose exec api sh -c 'id; ls -ld /app/data; touch /app/data/.w && rm /app/data/.w && echo writable'
+docker compose exec api df -h /app/data
+```
+
+Compose 已内置 `data-init` 服务，每次启动会先修正数据卷属主再启动 API：
+
+```bash
+docker compose up -d
+docker compose ps -a          # data-init 应为 Exited (0)
+docker compose logs data-init
+```
+
+如需手工修复：
+
+```bash
+docker compose stop api mcp
+docker run --rm -u 0 -v aeyes-data:/data --entrypoint chown \
+  aeyes-exposure:latest -R node:node /data
+docker compose up -d
+```
+
+其他常见原因：
+
+- 数据目录位于 NFS / CIFS / SMB：WAL 依赖共享内存，建议改用本地磁盘或 Docker 命名卷；
+- 文件系统或 Docker 卷为只读：检查 `docker inspect` 的 `RW` 字段与宿主机挂载参数；
+- 磁盘空间不足：`df -h` 确认剩余空间；
+- 数据库文件损坏：先备份 `aeyes-data` 卷，再考虑清理 `exposure.db-wal` / `exposure.db-shm` 或执行 `/api/reset`；
+- 自定义 bind mount 覆盖 `/app/data`：确保 UID 1000 对目录可写，SELinux 环境追加 `:Z`。
+
 ---
 
 ## 9. 开发与测试

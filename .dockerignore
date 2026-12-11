@@ -12,7 +12,7 @@ coverage
 .env.*
 !.env.example
 
-data
+/data
 docs
 *.md
 *.log

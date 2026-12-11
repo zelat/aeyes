@@ -13,11 +13,28 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
+  # 一次性修正数据卷属主，兼容旧版本以 root 创建的 aeyes-data 卷
+  data-init:
+    <<: *app-image
+    container_name: ${COMPOSE_PROJECT_NAME:-aeyes}-data-init
+    user: "0:0"
+    entrypoint: ["chown", "-R", "node:node", "/app/data"]
+    volumes:
+      - aeyes-data:/app/data
+    network_mode: none
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   api:
     <<: *app-image
     container_name: ${COMPOSE_PROJECT_NAME:-aeyes}-api
     restart: unless-stopped
     init: true
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     env_file:
       - .env
     environment:
