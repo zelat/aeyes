@@ -13,6 +13,35 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
+  # PostgreSQL 业务数据库（api 通过内部网络访问，宿主机通过映射端口访问）
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${COMPOSE_PROJECT_NAME:-aeyes}-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aeyes}
+      POSTGRES_USER: ${POSTGRES_USER:-aeyes}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aeyes}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      # 默认仅绑定宿主机回环地址；需要远程连接时设置 POSTGRES_BIND_ADDRESS=0.0.0.0
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - backend
+      - db-edge
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
   # 一次性修正数据卷属主，兼容旧版本以 root 创建的 aeyes-data 卷
   data-init:
     <<: *app-image
@@ -35,13 +64,19 @@ services:
     depends_on:
       data-init:
         condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     env_file:
       - .env
     environment:
       HOST: 0.0.0.0
       PORT: "8787"
       HTTP_PORT: "8788"
-      DB_FILE: /app/data/exposure.db
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-aeyes}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-aeyes}
+      PGDATABASE: ${POSTGRES_DB:-aeyes}
       TLS_HOSTS: api
       HEALTHCHECK_URL: https://127.0.0.1:8787/api/health
       HEALTHCHECK_INSECURE_TLS: "1"
@@ -114,11 +149,16 @@ networks:
   # MCP 对外入口（第三方 AI 客户端接入）
   mcp-edge:
     driver: bridge
-  # 仅 API 与 MCP 互访的内部网络，禁止直接访问外网
+  # 仅 API / MCP / PostgreSQL 互访的内部网络，禁止直接访问外网
   backend:
     driver: bridge
     internal: true
+  # 仅用于发布 PostgreSQL 宿主机端口；不承载其他服务
+  db-edge:
+    driver: bridge
 
 volumes:
   aeyes-data:
     name: ${DATA_VOLUME_NAME:-aeyes-data}
+  postgres-data:
+    name: ${POSTGRES_VOLUME_NAME:-aeyes-postgres-data}

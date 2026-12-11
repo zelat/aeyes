@@ -17,7 +17,7 @@ MCP 服务 (server/mcp)
 现有业务 API (server/index.ts, 默认 https://127.0.0.1:8787)
    │  服务账号登录换取 JWT
    ▼
-SQLite / FOFA / 漏洞扫描引擎
+PostgreSQL / FOFA / 漏洞扫描引擎
 ```
 
 模块职责：
@@ -314,7 +314,7 @@ npm start
 npm run mcp
 ```
 
-- MCP 服务只通过 HTTP 调用业务 API，不打开 SQLite 文件，不启动扫描引擎，不依赖 Express 进程内状态；
+- MCP 服务只通过 HTTP 调用业务 API，不直接连接 PostgreSQL，不启动扫描引擎，不依赖 Express 进程内状态；
 - 两个进程可分别重启、扩容或迁移；
 - 建议使用 systemd / pm2 / 容器编排分别托管两个进程，并配置自动重启。
 

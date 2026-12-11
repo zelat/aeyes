@@ -13,6 +13,12 @@ const ROOT = resolve(import.meta.dirname, '../../..');
 const READ_KEY = 'e2e-read-key-0123456789abcdef';
 const OPERATOR_KEY = 'e2e-op-key-0123456789abcdef';
 
+process.env.PGHOST ??= '127.0.0.1';
+process.env.PGPORT ??= '5432';
+process.env.PGUSER ??= 'aeyes';
+process.env.PGPASSWORD ??= 'aeyes';
+process.env.PGDATABASE = process.env.TEST_PGDATABASE ?? 'aeyes_test_mcp';
+
 function freePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const server = createServer();
@@ -107,7 +113,30 @@ async function expectToolFailure(call: () => Promise<unknown>, pattern: RegExp):
   }
 }
 
+/** 测试前确保独立测试库存在，避免与 AAD 集成测试共用同一库互相污染 */
+async function ensureTestDatabase(): Promise<void> {
+  const { Client: PgClient } = await import('pg');
+  const database = process.env.PGDATABASE as string;
+  const client = new PgClient({
+    host: process.env.PGHOST,
+    port: Number(process.env.PGPORT),
+    user: process.env.PGUSER,
+    password: process.env.PGPASSWORD,
+    database: 'postgres',
+  });
+  await client.connect();
+  try {
+    const exists = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [database]);
+    if ((exists.rowCount ?? 0) === 0) {
+      await client.query(`CREATE DATABASE "${database.replace(/"/g, '""')}"`);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 test('MCP 服务：工具发现、权限控制与接口调用', { timeout: 120000 }, async (t) => {
+  await ensureTestDatabase();
   const tempDir = await mkdtemp(join(tmpdir(), 'aeyes-mcp-test-'));
   const apiPort = await freePort();
   const mcpPort = await freePort();
@@ -121,7 +150,6 @@ test('MCP 服务：工具发现、权限控制与接口调用', { timeout: 12000
       env: childEnv({
         PORT: String(apiPort),
         HTTPS: 'false',
-        DB_FILE: join(tempDir, 'exposure.db'),
         FOFA_EMAIL: '',
         FOFA_KEY: '',
       }),

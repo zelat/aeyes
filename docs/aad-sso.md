@@ -10,7 +10,7 @@
 浏览器
   │ 1. GET /api/auth/aad/login
   ▼
-Aeyes API ── 生成 state / nonce / PKCE code_verifier，写入 SQLite（10 分钟有效）
+Aeyes API ── 生成 state / nonce / PKCE code_verifier，写入 PostgreSQL（10 分钟有效）
   │ 2. 302 到 Entra ID authorize 端点
   ▼
 Microsoft Entra ID ── 用户完成登录 / 复用已有 SSO 会话
@@ -298,7 +298,7 @@ curl -sk https://127.0.0.1:8787/api/auth/providers
 | `invalid_access_token` | Access Token 非 JWT、受众不符或未返回 | 确认包含 `User.Read` scope，检查 `AAD_ACCESS_TOKEN_AUDIENCE` |
 | `permission_denied` | 未命中角色/组，或不在 `AAD_ALLOWED_GROUPS` | 分配应用角色或安全组，或调整默认角色 |
 | `user_not_provisioned` | 关闭了自动开户且本地无映射 | 开启 `AAD_AUTO_PROVISION` 或预先建立用户映射 |
-| 登录后立即 401 | 数据库被重置、会话记录丢失、容器重建 | 重新登录；检查 `DB_FILE` 是否指向持久化卷 |
+| 登录后立即 401 | 数据库被重置、会话记录丢失、容器重建 | 重新登录；检查 PostgreSQL 数据卷是否持久化、`PG*` 连接是否正常 |
 | 回调后仍停留在登录页 | Cookie 未写入（HTTPS/SameSite/代理） | 检查 `AAD_COOKIE_SECURE`、`TRUST_PROXY` 与浏览器 Cookie 设置 |
 | 退出后未跳转 Entra | 未配置登出回调 | 配置 `AAD_POST_LOGOUT_REDIRECT_URI` 并在门户登记 |
 | 组权限不生效 | 组声明超限或未配置 groups claim | 改用应用角色，或检查 `_claim_names.groups` 告警 |

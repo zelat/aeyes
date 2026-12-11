@@ -119,7 +119,7 @@ export function Layout() {
             <span style={{ color: '#4ade80' }}>●</span>
             <span>API 已连接 · HTTPS 加密</span>
           </div>
-          <div>v1.2.0 · JWT 鉴权 · SQLite</div>
+          <div>v1.2.0 · JWT 鉴权 · PostgreSQL</div>
         </div>
       </aside>
 

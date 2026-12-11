@@ -52,7 +52,7 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 ### 1.3 主要特性
 
 - **前后端一体部署**：生产模式由 Express 同时提供 REST API 与构建后的静态前端（`dist`）。
-- **零外部数据库依赖**：使用 Node.js 内置 `node:sqlite`，数据落在单个 SQLite 文件，开箱即用。
+- **PostgreSQL 持久化**：业务数据统一存入容器化 PostgreSQL 16，连接池复用、事务写入，支持标准备份恢复。
 - **默认 HTTPS**：首次启动自动生成自签名开发证书并持久化，可替换为自有证书。
 - **双进程架构**：业务 API 与 MCP 服务可独立启动、独立重启、独立扩容。
 - **权限最小化**：MCP 工具按客户端 scope 注册，未授权工具在协议层不可见。
@@ -81,11 +81,11 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 
 | 依赖 | 版本要求 | 说明 |
 | --- | --- | --- |
-| Node.js | **>= 24.0.0** | 项目使用内置 `node:sqlite`（`DatabaseSync`），与 `Dockerfile` 中 `node:24-alpine` 保持一致；Node 22 需 `--experimental-sqlite`，不推荐 |
-| npm | >= 10.0.0 | 随 Node 24 附带 |
-| Docker Engine | >= 24.0 | 仅容器化部署需要 |
-| Docker Compose | v2（`docker compose`） | 仅容器化部署需要 |
-| SQLite | 无需单独安装 | 由 `node:sqlite` 内嵌提供 |
+| Node.js | **>= 20.0.0** | 服务端与 MCP 运行时，与 `Dockerfile` 中 `node:24-alpine` 保持一致；推荐 Node 24 |
+| npm | >= 10.0.0 | 随 Node 附带 |
+| Docker Engine | >= 24.0 | 容器化部署 PostgreSQL 与业务服务 |
+| Docker Compose | v2（`docker compose`） | 编排 PostgreSQL、api 与 mcp |
+| PostgreSQL | 16.x | 由 Compose 自动拉取 `postgres:16-alpine`，无需手工安装 |
 | 现代浏览器 | Chrome / Edge / Firefox / Safari 最近两个大版本 | 前端使用 ES2020 与 CSS 变量 |
 
 ### 2.3 硬件与网络
@@ -108,6 +108,7 @@ Aeyes 是一个面向多云环境的**资产暴露面管理与分析平台**。�
 | @modelcontextprotocol/sdk | 1.32.2 | MCP 服务端与传输 |
 | zod | 4.6.7 | MCP 参数 Schema 与校验 |
 | bcryptjs | 3.0.2 | 密码哈希 |
+| pg | 8.23.x | PostgreSQL 连接池与查询 |
 | jsonwebtoken | 9.0.2 | JWT 会话 |
 | jose | 6.3.1 | OIDC / AAD 令牌签名与声明校验 |
 | selfsigned | 5.5.0 | 自签名证书生成 |
@@ -158,6 +159,12 @@ chmod 600 .env
 编辑 `.env`，至少确认以下内容：
 
 ```dotenv
+# PostgreSQL（首次启动时自动创建数据库与用户）
+POSTGRES_DB=aeyes
+POSTGRES_USER=aeyes
+POSTGRES_PASSWORD=请替换为强密码
+POSTGRES_PORT=5432
+
 # FOFA 凭证（资产扫描必填，留空则扫描功能禁用）
 FOFA_EMAIL=your-fofa-email
 FOFA_KEY=your-fofa-key
@@ -179,7 +186,7 @@ MCP_PORT=8790
 openssl rand -hex 24
 ```
 
-> Docker 模式下 `.env` 中的 `DB_FILE=/app/data/exposure.db`、`MCP_API_BASE_URL=https://api:8787`、`TLS_HOSTS=api` 已由 Compose 适配容器网络，**不要改成 127.0.0.1**。
+> Docker 模式下 `MCP_API_BASE_URL=https://api:8787`、`TLS_HOSTS=api` 已由 Compose 适配容器网络，**不要改成 127.0.0.1**。`PGHOST` 由 Compose 固定为 `postgres`，本地运行时才使用 `127.0.0.1`。
 
 #### 步骤 4：校验编排配置
 
@@ -194,7 +201,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-首次启动会依次完成：构建镜像 → 创建命名卷 `aeyes-data` → 初始化 SQLite 与默认管理员 → 生成自签名证书 → API 健康后启动 MCP。
+首次启动会依次完成：构建镜像 → 创建命名卷 `aeyes-postgres-data` 与 `aeyes-data` → 启动 PostgreSQL 并等待健康 → 初始化表结构与默认管理员 → 生成自签名证书 → API 健康后启动 MCP。
 
 #### 步骤 6：验证服务
 
@@ -205,8 +212,15 @@ curl -k https://127.0.0.1:8787/api/health
 # MCP 健康检查
 curl -s http://127.0.0.1:8790/health
 
+# PostgreSQL 健康检查（容器内）
+docker compose exec postgres pg_isready -U aeyes -d aeyes
+
+# PostgreSQL 外部连接检查（从宿主机）
+docker run --rm --network host -e PGPASSWORD=aeyes \
+  postgres:16-alpine psql -h 127.0.0.1 -p 5432 -U aeyes -d aeyes -c 'select 1'
+
 # 查看日志
-docker compose logs -f --tail=200 api mcp
+docker compose logs -f --tail=200 postgres api mcp
 ```
 
 浏览器访问 `https://<服务器IP>:8787`，自签名证书提示风险时选择继续。默认管理员：
@@ -261,16 +275,27 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-本地运行需要把容器内路径改为宿主机路径：
+本地运行需要把数据库连接改为宿主机地址，并复用 Compose 中的 PostgreSQL：
+
+```bash
+# 仅启动 PostgreSQL 容器（不会启动 api / mcp）
+docker compose up -d postgres
+```
 
 ```dotenv
-DB_FILE=data/exposure.db
+PGHOST=127.0.0.1
+PGPORT=5432
+PGUSER=aeyes
+PGPASSWORD=aeyes
+PGDATABASE=aeyes
 MCP_API_BASE_URL=https://127.0.0.1:8787
 MCP_API_CA_FILE=
 FOFA_EMAIL=your-fofa-email
 FOFA_KEY=your-fofa-key
 MCP_API_KEYS=change-me-0123456789abcdef0123456789:local-ai:read,write,scan
 ```
+
+> `PGUSER` / `PGPASSWORD` / `PGDATABASE` 必须与 `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` 保持一致。也可用 `DATABASE_URL=postgres://aeyes:aeyes@127.0.0.1:5432/aeyes` 代替上述 `PG*` 变量。
 
 > 本地默认启用 HTTPS，证书自动生成到 `data/tls/`。仅内网调试可设置 `HTTPS=false`，此时需同步把 `MCP_API_BASE_URL` 改为 `http://127.0.0.1:8787`。
 
@@ -334,7 +359,17 @@ npm start          # 由 Express 同时提供 API 与静态前端
 | `PORT` | `8787` | 否 | HTTPS API 端口（`HTTPS=false` 时为 HTTP 端口） |
 | `HTTP_PORT` | `8788` | 否 | HTTP → HTTPS 重定向端口 |
 | `HTTPS` | `true` | 否 | 设为 `false` 可关闭 HTTPS |
-| `DB_FILE` | `data/exposure.db` | 否 | SQLite 文件路径，目录会自动创建 |
+| `POSTGRES_DB` | `aeyes` | 否 | 容器首次初始化时创建的数据库名 |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` | `aeyes` / `aeyes` | 否 | 数据库账号密码；生产环境必须修改 |
+| `POSTGRES_PORT` | `5432` | 否 | 宿主机映射端口 |
+| `POSTGRES_BIND_ADDRESS` | `127.0.0.1` | 否 | 宿主机监听地址；远程连接改为 `0.0.0.0` |
+| `POSTGRES_VOLUME_NAME` | `aeyes-postgres-data` | 否 | PostgreSQL 数据命名卷 |
+| `PGHOST` | `127.0.0.1` | 否 | 业务 API 连接的数据库主机；Compose 中固定为 `postgres` |
+| `PGPORT` | `5432` | 否 | 业务 API 连接的数据库端口 |
+| `PGUSER` / `PGPASSWORD` / `PGDATABASE` | `aeyes` / `aeyes` / `aeyes` | 否 | 业务 API 连接凭据，需与 `POSTGRES_*` 对应 |
+| `PGPOOL_MAX` | `10` | 否 | PostgreSQL 连接池上限 |
+| `DATABASE_URL` | 空 | 否 | 设置后优先于 `PG*` 变量，例如 `postgres://user:pass@host:5432/db` |
+| `DATA_VOLUME_NAME` | `aeyes-data` | 否 | 仅存放 TLS 证书的 Docker 命名卷 |
 | `TLS_HOSTS` | 空 | 否 | 追加到自签名证书 SAN 的域名/IP，逗号分隔；Docker 下必须包含 `api` |
 | `TLS_KEY` / `TLS_CERT` | 空 | 否 | 自有证书路径；配置后不再生成自签名证书 |
 | `FOFA_EMAIL` | 空 | 扫描时必填 | FOFA 账号邮箱 |
@@ -383,6 +418,7 @@ MCP_API_KEYS=key1:client-a:read;key2:client-b:read,write,scan
 | `8787` | 所有模式 | 业务 API（默认 HTTPS） |
 | `8788` | 所有模式 | HTTP → HTTPS 重定向（Docker 默认不对外发布） |
 | `8790` | 所有模式 | MCP Streamable HTTP |
+| `5432` | Docker / 本地 | PostgreSQL（默认仅绑定 `127.0.0.1`） |
 
 ### 4.5 Microsoft Entra ID 单点登录
 
@@ -415,7 +451,7 @@ AAD_DEFAULT_ROLE=analyst
 .
 ├── .env.example              # 环境变量模板（Docker / 本地共用）
 ├── Dockerfile                # 多阶段构建：依赖 → 构建 → 运行（node:24-alpine）
-├── docker-compose.yml        # api + mcp 双服务编排、网络隔离、健康检查
+├── docker-compose.yml        # postgres + api + mcp 编排、持久化、健康检查与网络隔离
 ├── docker/
 │   └── healthcheck.mjs       # 容器健康检查脚本（校验 HTTP 2xx 且 ok === true）
 ├── index.html                # Vite 入口 HTML
@@ -458,7 +494,7 @@ AAD_DEFAULT_ROLE=analyst
 │   └── styles.css            # 全局样式
 ├── server/                   # Express 业务 API 与 MCP 服务
 │   ├── index.ts              # API 入口、路由注册、静态托管、HTTPS/端口启动
-│   ├── db.ts                 # SQLite 建表、CRUD、种子数据与默认管理员
+│   ├── db.ts                 # PostgreSQL 连接池、建表、CRUD、事务、种子数据与默认管理员
 │   ├── auth.ts               # 本地登录、JWT 签发/校验、限流、服务端会话校验
 │   ├── aad.ts                # AAD 登录、OIDC 回调、令牌校验、角色映射与单点登出
 │   ├── aad-core.ts           # ID/Access Token 校验与 AAD 角色映射核心逻辑
@@ -485,7 +521,7 @@ AAD_DEFAULT_ROLE=analyst
     └── open-asm-meta/        # 上游 OASM 参考资料（不参与构建与运行）
 ```
 
-> `data/`（SQLite 与 TLS 证书）在首次启动时自动创建，已被 `.gitignore` 忽略；`dist/` 为前端构建产物。
+> 业务数据存储在 PostgreSQL 命名卷 `aeyes-postgres-data`；`data/`（仅 TLS 证书）在首次启动时自动创建，已被 `.gitignore` 忽略；`dist/` 为前端构建产物。
 
 ---
 
@@ -552,50 +588,51 @@ curl -s http://127.0.0.1:8790/mcp \
 
 ### 7.1 Docker 模式
 
-命名卷 `aeyes-data` 挂载到 `/app/data`：
+| 命名卷 | 容器路径 | 内容 |
+| --- | --- | --- |
+| `aeyes-postgres-data` | `/var/lib/postgresql/data` | PostgreSQL 业务数据（含表结构与全部资产、会话、审计、扫描记录） |
+| `aeyes-data` | `/app/data` | 自签名证书与私钥（`tls/`） |
 
-```text
-/app/data/exposure.db   SQLite 业务数据库
-/app/data/tls/          自签名证书与私钥
-```
-
-`docker compose down` 保留数据卷；`docker compose down -v` 会删除数据，属于危险操作。
+`docker compose down` 保留两个数据卷；`docker compose down -v` 会删除全部数据，属于危险操作。
 
 ```bash
+docker volume inspect aeyes-postgres-data
 docker volume inspect aeyes-data
-docker compose exec api ls -lh /app/data
+docker compose exec postgres psql -U aeyes -d aeyes -c '\dt'
 ```
 
 ### 7.2 备份与恢复
 
+逻辑备份（推荐，可跨 PostgreSQL 小版本恢复）：
+
 ```bash
-# 备份（先停止 API，确保 SQLite 写入完成）
 mkdir -p backups
-docker compose stop api
-docker run --rm \
-  -v aeyes-data:/data:ro \
-  -v "$PWD/backups":/backup \
-  alpine sh -c 'tar czf /backup/aeyes-$(date +%Y%m%d-%H%M%S).tar.gz -C /data .'
-docker compose start api
+docker compose exec -T postgres pg_dump -U aeyes -d aeyes -Fc \
+  > backups/aeyes-$(date +%Y%m%d-%H%M%S).dump
 
-# 恢复
-docker compose down
-docker run --rm \
-  -v aeyes-data:/data \
-  -v "$PWD/backups":/backup \
-  alpine sh -c 'rm -rf /data/* && tar xzf /backup/aeyes-<时间戳>.tar.gz -C /data'
-docker compose up -d
+# 恢复前建议先停止 API，避免写入
+docker compose stop api mcp
+docker compose exec -T postgres pg_restore -U aeyes -d aeyes --clean --if-exists \
+  < backups/aeyes-<时间戳>.dump
+docker compose start api mcp
 ```
 
-恢复后如出现权限错误：
+卷级快照（同版本、同环境恢复更快）：
 
 ```bash
-docker run --rm -v aeyes-data:/data alpine chown -R 1000:1000 /data
+docker compose stop api mcp
+docker run --rm \
+  -v aeyes-postgres-data:/data:ro \
+  -v "$PWD/backups":/backup \
+  alpine sh -c 'tar czf /backup/postgres-$(date +%Y%m%d-%H%M%S).tar.gz -C /data .'
+docker compose start api mcp
 ```
+
+TLS 证书单独备份 `aeyes-data` 卷即可；证书丢失后 API 会自动重新生成自签名证书。
 
 ### 7.3 本地模式
 
-直接备份 `data/` 目录即可。不要在多个进程或多个实例中同时打开同一个 `DB_FILE`，否则可能出现写锁冲突。
+本地开发与 Compose 共用同一个 PostgreSQL 容器，直接通过 `PGHOST=127.0.0.1` 连接；不再存在多进程争抢数据库文件的限制。备份方式与 7.2 相同，也可直接 `pg_dump` 到本地文件。
 
 ---
 
@@ -617,15 +654,22 @@ docker compose up -d --build
 
 不要通过删除 import 规避，否则资产、关系、云账号与审计数据无法初始化。
 
-### 8.2 `node:sqlite` 相关报错或模块不存在
+### 8.2 启动报 `无法连接 PostgreSQL`
 
 ```bash
-node -v
+docker compose ps postgres
+docker compose logs --tail=100 postgres
+docker compose exec postgres pg_isready -U aeyes -d aeyes
 ```
 
-- 需使用 Node.js **24.x**（与 Docker 镜像一致）。
-- Node 22 需要 `--experimental-sqlite`，本项目未做该兼容，建议升级 Node。
-- 升级后重新执行 `npm ci`。
+检查：
+
+- PostgreSQL 容器是否为 `healthy`，API 已配置 `depends_on` 健康依赖；
+- `.env` 中 `PGUSER` / `PGPASSWORD` / `PGDATABASE` 是否与 `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` 一致；
+- 宿主机 `5432` 是否被占用，冲突时同时修改 `POSTGRES_PORT` 与 `PGPORT`；
+- 本地直接运行 API 时是否已执行 `docker compose up -d postgres`；
+- 需要远程连接时是否设置 `POSTGRES_BIND_ADDRESS=0.0.0.0` 并放行防火墙；
+- 修改过密码但复用了旧数据卷，见 8.18。
 
 ### 8.3 端口被占用
 
@@ -774,125 +818,69 @@ docker compose up -d --force-recreate api mcp
 
 当前 Dockerfile 会增加 `src/data/seed.ts` 存在性校验，文件缺失时构建会直接失败并给出明确提示，而不是等到运行时才报错。
 
-### 8.18 启动报 `SQLITE_ERROR: disk I/O error`（`PRAGMA journal_mode = WAL`）
+### 8.18 修改 `POSTGRES_PASSWORD` 后报认证失败
 
-API 以非 root 用户 `node`（UID 1000）运行。若 `aeyes-data` 卷由旧版本以 root 创建，或数据目录被只读/网络文件系统挂载，SQLite 无法写 WAL，会报 `errcode: 778, SQLITE_IOERR_WRITE`。
-
-先检查卷与挂载：
+`POSTGRES_PASSWORD` 只在数据卷首次初始化时生效；已有数据卷不会因修改 `.env` 而更新密码。两种处理方式：
 
 ```bash
-docker inspect aeyes-data --format '{{.Mountpoint}}'
-docker compose exec api sh -c 'id; ls -ld /app/data; touch /app/data/.w && rm /app/data/.w && echo writable'
-docker compose exec api df -h /app/data
+# 方式一：在数据库内修改密码（推荐，保留数据）
+docker compose exec postgres psql -U aeyes -d aeyes \
+  -c "ALTER USER aeyes WITH PASSWORD '新密码';"
 ```
 
-Compose 已内置 `data-init` 服务，每次启动会先修正数据卷属主再启动 API：
-
-```bash
-docker compose up -d
-docker compose ps -a          # data-init 应为 Exited (0)
-docker compose logs data-init
-```
-
-API 启动时会预检数据库目录是否可写，并在 WAL 不可用时自动回退到 `DELETE` 日志模式，日志中会输出：
-
-```text
-[db] WAL 不可用，回退到 DELETE 日志模式: disk I/O error
-[db] journal_mode=delete, file=/app/data/exposure.db, dir=/app/data, uid=1000, gid=1000, free=...
-```
-
-也可以在 `.env` 中强制指定日志模式，网络文件系统建议直接使用 `delete`：
-
-```dotenv
-DB_JOURNAL_MODE=delete
-```
-
-修改后重建 API：
+随后同步更新 `.env` 中的 `POSTGRES_PASSWORD` 与 `PGPASSWORD`，并重建 API：
 
 ```bash
 docker compose up -d --force-recreate api
-docker compose logs api | grep '\[db\]'
 ```
-
-如需手工修复：
 
 ```bash
-docker compose stop api mcp
-docker run --rm -u 0 -v aeyes-data:/data --entrypoint chown \
-  aeyes-exposure:latest -R node:node /data
-docker compose up -d
+# 方式二：清空数据卷重新初始化（会丢失全部业务数据）
+docker compose down -v
+docker compose up -d --build
 ```
 
-其他常见原因：
+### 8.19 PostgreSQL 数据卷重建或迁移
 
-- 数据目录位于 NFS / CIFS / SMB：WAL 依赖共享内存，请设置 `DB_JOURNAL_MODE=delete`，或改用本地磁盘 / Docker 命名卷；
-- 文件系统或 Docker 卷为只读：检查 `docker inspect` 的 `RW` 字段与宿主机挂载参数；
-- 磁盘空间不足：`df -h` 确认剩余空间；
-- 数据库文件损坏：先备份 `aeyes-data` 卷，再考虑清理 `exposure.db-wal` / `exposure.db-shm` 或执行 `/api/reset`；
-- 自定义 bind mount 覆盖 `/app/data`：确保 UID 1000 对目录可写，SELinux 环境追加 `:Z`。
-
-### 8.19 WAL 回退到 DELETE 后仍报 `disk I/O error`
-
-API 启动时会执行 SQLite 写入探测。根据日志区分两类问题：
-
-```text
-SQLite 写入探测失败: ...
-```
-
-说明目录普通文件可写，但 SQLite 无法创建或写入数据库。通常是 `/app/data` 位于 NFS/CIFS/SMB、虚拟机共享目录、只读挂载或存在底层 I/O 错误。检查实际挂载类型：
+需要更换宿主机数据盘或重建数据库时，先做逻辑备份，再重建卷：
 
 ```bash
-docker inspect aeyes-api --format '{{range .Mounts}}{{.Type}} {{.Source}} -> {{.Destination}} RW={{.RW}}{{"\n"}}{{end}}'
-findmnt -T "$(docker inspect aeyes-data --format '{{.Mountpoint}}')"
+# 1. 备份
+mkdir -p backups
+docker compose exec -T postgres pg_dump -U aeyes -d aeyes -Fc \
+  > backups/aeyes-$(date +%Y%m%d-%H%M%S).dump
+
+# 2. 删除数据库卷并重新初始化
+docker compose down
+docker volume rm aeyes-postgres-data
+docker compose up -d --build
+
+# 3. 按需恢复
+docker compose exec -T postgres pg_restore -U aeyes -d aeyes --clean --if-exists \
+  < backups/aeyes-<时间戳>.dump
 ```
 
-若类型为 `nfs`、`cifs`、`9p`、`vboxsf`、`fuse` 或宿主机网络路径，请改为宿主机本地磁盘上的 Docker 命名卷。
+说明：
 
-如果日志显示 `[db] journal_mode=delete`，随后报：
-
-```text
-SQLite 表结构初始化失败: ...
-```
-
-说明写入探测已通过，问题集中在现有数据库文件或 `-wal` / `-shm`，或被其他容器占用。先确认没有旧容器共享该卷：
-
-```bash
-docker ps --filter volume=aeyes-data
-```
-
-备份并重建数据库：
-
-```bash
-docker compose stop api mcp
-
-# 备份整个数据卷到当前目录
-docker run --rm -u 0 -v aeyes-data:/data -v "$PWD:/backup" \
-  --entrypoint sh aeyes-exposure:latest \
-  -c 'tar czf /backup/aeyes-data-$(date +%s).tgz -C /data .'
-
-# 保留旧文件用于恢复，清理 WAL/SHM 后重建
-docker run --rm -u 0 -v aeyes-data:/data --entrypoint sh aeyes-exposure:latest -c '
-  mv /data/exposure.db /data/exposure.db.bad
-  rm -f /data/exposure.db-wal /data/exposure.db-shm'
-
-docker compose up -d
-docker compose logs api | grep '\[db\]'
-```
-
-注意：最后一步会创建空库并重新写入内置演示数据，原有业务数据需从备份中恢复。
+- PostgreSQL 数据卷应位于宿主机本地磁盘（`/var/lib/docker` 或独立数据盘），不要放在 NFS/CIFS/SMB 网络文件系统上；
+- 如需把数据卷迁到独立磁盘，可先 `pg_dump` 备份，再通过 Docker 卷的 `local` 驱动 `device`/`o` 选项或 bind mount 指向新路径；
+- `docker volume rm` 前务必确认备份文件可用，操作不可逆。
 
 ---
 
 ## 9. 开发与测试
 
 ```bash
+# 测试前置：启动 PostgreSQL（测试库会自动创建，要求 PGUSER 具备 CREATEDB 权限）
+docker compose up -d postgres
+
 # 服务端类型检查
 npm run typecheck:server
 
 # 前端类型检查 + 构建
 npm run build
 
-# MCP 集成测试（会启动临时数据库、API 与 MCP 服务）
+# MCP 集成测试（会自动创建 aeyes_test_mcp 测试库并启动 API / MCP）
 npm run test:mcp
 
 # AAD 令牌校验、无效令牌与权限映射测试
@@ -901,6 +889,13 @@ npm run test:aad
 # AAD HTTP 集成测试：模拟 OIDC 提供方，覆盖登录、回调、兑换、登出与权限不足
 npm run test:aad:integration
 ```
+
+测试通过 `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` 连接 PostgreSQL。默认使用独立数据库：
+
+- `aeyes_test_mcp`（MCP 集成测试）；
+- `aeyes_test_aad`（AAD 集成测试）。
+
+如需自定义库名，可设置 `TEST_PGDATABASE`。测试不会读取 `.env`，请通过环境变量传入连接信息。
 
 开发约定：
 

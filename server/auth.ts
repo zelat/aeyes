@@ -25,15 +25,36 @@ declare global {
 
 const TOKEN_TTL_SECONDS = SESSION_TTL_SECONDS;
 
-function jwtSecret(): string {
-  const stored = readMeta<string>('jwt_secret');
+let cachedSecret: string | undefined;
+let secretLoading: Promise<string> | undefined;
+
+async function loadJwtSecret(): Promise<string> {
+  const stored = await readMeta<string>('jwt_secret');
   if (stored) return stored;
   const secret = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-  writeMeta('jwt_secret', secret);
+  await writeMeta('jwt_secret', secret);
   return secret;
 }
 
-export function issueToken(user: SessionUser, sessionId: string): { token: string; expiresIn: number } {
+async function jwtSecret(): Promise<string> {
+  if (cachedSecret) return cachedSecret;
+  if (!secretLoading) {
+    secretLoading = loadJwtSecret()
+      .then((secret) => {
+        cachedSecret = secret;
+        return secret;
+      })
+      .finally(() => {
+        secretLoading = undefined;
+      });
+  }
+  return secretLoading;
+}
+
+export async function issueToken(
+  user: SessionUser,
+  sessionId: string,
+): Promise<{ token: string; expiresIn: number }> {
   const token = jwt.sign(
     {
       sub: user.id,
@@ -43,14 +64,14 @@ export function issueToken(user: SessionUser, sessionId: string): { token: strin
       sid: sessionId,
       idp: user.authProvider ?? 'local',
     },
-    jwtSecret(),
+    await jwtSecret(),
     { expiresIn: TOKEN_TTL_SECONDS },
   );
   return { token, expiresIn: TOKEN_TTL_SECONDS };
 }
 
-export function verifyCredentials(username: string, password: string): SessionUser | null {
-  const record = findUserByUsername(username.trim());
+export async function verifyCredentials(username: string, password: string): Promise<SessionUser | null> {
+  const record = await findUserByUsername(username.trim());
   if (!record) return null;
   if (record.authProvider !== 'local' || !record.passwordHash) return null;
   if (!bcrypt.compareSync(password, record.passwordHash)) return null;
@@ -64,7 +85,7 @@ export function verifyCredentials(username: string, password: string): SessionUs
   };
 }
 
-export const requireAuth: RequestHandler = (req, res, next) => {
+export const requireAuth: RequestHandler = async (req, res, next) => {
   const header = req.headers.authorization ?? '';
   const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
   if (!token) {
@@ -72,9 +93,9 @@ export const requireAuth: RequestHandler = (req, res, next) => {
     return;
   }
   try {
-    const payload = jwt.verify(token, jwtSecret()) as jwt.JwtPayload & { sid?: string };
+    const payload = jwt.verify(token, await jwtSecret()) as jwt.JwtPayload & { sid?: string };
     const sessionId = String(payload.sid ?? '');
-    const session = getSession(sessionId);
+    const session = await getSession(sessionId);
     if (!session) {
       res.status(401).json({ error: '会话已失效，请重新登录' });
       return;

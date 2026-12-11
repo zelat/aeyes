@@ -1,5 +1,14 @@
 import type { Asset, AssetType, CloudProvider, Relation, ScanReport, ScanReportItem, ScanScope } from '../src/types';
-import { db, insertAsset, insertRelation, insertScanRun, listAssets, listRelations, uid } from './db';
+import {
+  insertAsset,
+  insertRelation,
+  insertScanRun,
+  listAssets,
+  listRelations,
+  uid,
+  withTransaction,
+  type Db,
+} from './db';
 
 /**
  * 扫描结果处理：
@@ -157,14 +166,18 @@ function buildIndex(assets: Asset[], relations: Relation[]): AssetIndex {
   return { domainNames, ipMap, portKeys };
 }
 
-function createShadowAsset(params: {  name: string;
-  type: AssetType;
-  cloud: CloudProvider;
-  region: string;
-  attributes: Record<string, string>;
-  tags: string[];
-  now: string;
-}): Asset {
+async function createShadowAsset(
+  db: Db,
+  params: {
+    name: string;
+    type: AssetType;
+    cloud: CloudProvider;
+    region: string;
+    attributes: Record<string, string>;
+    tags: string[];
+    now: string;
+  },
+): Promise<Asset> {
   const asset: Asset = {
     id: uid('asset'),
     name: params.name,
@@ -183,11 +196,11 @@ function createShadowAsset(params: {  name: string;
     updatedAt: params.now,
     lastSeen: params.now,
   };
-  insertAsset(asset);
+  await insertAsset(asset, db);
   return asset;
 }
 
-export function processScan(input: unknown): ScanReport {
+export async function processScan(input: unknown): Promise<ScanReport> {
   const body = (input ?? {}) as Record<string, unknown>;
   const rawResults = Array.isArray(body.results) ? body.results : [];
   if (rawResults.length === 0) throw new ScanProcessError(400, '扫描结果为空，无法处理');
@@ -209,20 +222,21 @@ export function processScan(input: unknown): ScanReport {
   const limited = Boolean(body.limited);
   const total = Number(body.total) > 0 ? Number(body.total) : rawResults.length;
 
-  const assets = listAssets();
-  const relations = listRelations();
-  const index = buildIndex(assets, relations);
-  const relationKeys = new Set(relations.map((relation) => `${relation.sourceId}|${relation.targetId}|${relation.type}`));
+  return withTransaction(async (client) => {
+    const assets = await listAssets(client);
+    const relations = await listRelations(client);
+    const index = buildIndex(assets, relations);
+    const relationKeys = new Set(
+      relations.map((relation) => `${relation.sourceId}|${relation.targetId}|${relation.type}`),
+    );
 
-  const created: Asset[] = [];
-  const createdByType: Record<string, number> = {};
-  const items: ScanReportItem[] = [];
-  let matchedEntries = 0;
-  let newEntries = 0;
+    const created: Asset[] = [];
+    const createdByType: Record<string, number> = {};
+    const items: ScanReportItem[] = [];
+    let matchedEntries = 0;
+    let newEntries = 0;
 
-  db.exec('BEGIN');
-  try {
-    findings.forEach((finding) => {
+    for (const finding of findings) {
       const domainCovered = !finding.domain || index.domainNames.has(finding.domain);
       const ipCovered = !finding.ip || index.ipMap.has(finding.ip);
       const portCovered = !(finding.ip && finding.port) || index.portKeys.has(`${finding.ip}:${finding.port}`);
@@ -235,7 +249,7 @@ export function processScan(input: unknown): ScanReport {
           protocol: finding.protocol,
           created: [],
         });
-        return;
+        continue;
       }
       newEntries += 1;
 
@@ -253,7 +267,7 @@ export function processScan(input: unknown): ScanReport {
 
       // 1) 缺失的 IP 资产
       if (finding.ip && !index.ipMap.has(finding.ip)) {
-        const asset = createShadowAsset({
+        const asset = await createShadowAsset(client, {
           name: finding.ip,
           type: 'ip',
           cloud: 'unknown',
@@ -274,7 +288,7 @@ export function processScan(input: unknown): ScanReport {
         if (finding.ip) attributes.resolvedTarget = finding.ip;
         if (type === 'sub-domain') attributes.parentDomain = finding.domain.split('.').slice(1).join('.');
         if (region !== DEFAULT_REGION) attributes.location = region;
-        const asset = createShadowAsset({
+        const asset = await createShadowAsset(client, {
           name: finding.domain,
           type,
           cloud,
@@ -304,7 +318,7 @@ export function processScan(input: unknown): ScanReport {
           scanId,
         };
         if (region !== DEFAULT_REGION) attributes.location = region;
-        const asset = createShadowAsset({
+        const asset = await createShadowAsset(client, {
           name: `${finding.ip}:${finding.port}`,
           type: 'port',
           cloud: ipAsset?.cloud ?? cloud,
@@ -319,7 +333,16 @@ export function processScan(input: unknown): ScanReport {
         if (ipAsset) {
           const relationKey = `${ipAsset.id}|${asset.id}|binds`;
           if (!relationKeys.has(relationKey)) {
-            insertRelation({ id: uid('rel'), sourceId: ipAsset.id, targetId: asset.id, type: 'binds', note: '资产扫描自动关联' });
+            await insertRelation(
+              {
+                id: uid('rel'),
+                sourceId: ipAsset.id,
+                targetId: asset.id,
+                type: 'binds',
+                note: '资产扫描自动关联',
+              },
+              client,
+            );
             relationKeys.add(relationKey);
           }
         }
@@ -337,11 +360,11 @@ export function processScan(input: unknown): ScanReport {
           risk: asset.risk,
         })),
       });
-    });
+    }
 
     // 高危标记校验：回读刚入库的资产，确认风险等级已落库
     const insertedIds = new Set(created.map((asset) => asset.id));
-    const highRiskMarked = listAssets().filter(
+    const highRiskMarked = (await listAssets(client)).filter(
       (asset) => insertedIds.has(asset.id) && asset.risk === 'high',
     ).length;
 
@@ -368,25 +391,24 @@ export function processScan(input: unknown): ScanReport {
       createdAt: now,
     };
 
-    insertScanRun({
-      id: scanId,
-      query,
-      scope: JSON.stringify(scope ?? {}),
-      startedAt,
-      finishedAt: scanTime,
-      total,
-      limited,
-      results: JSON.stringify(rawResults),
-      report: JSON.stringify(report),
-      createdAt: now,
-    });
+    await insertScanRun(
+      {
+        id: scanId,
+        query,
+        scope: JSON.stringify(scope ?? {}),
+        startedAt,
+        finishedAt: scanTime,
+        total,
+        limited,
+        results: JSON.stringify(rawResults),
+        report: JSON.stringify(report),
+        createdAt: now,
+      },
+      client,
+    );
 
-    db.exec('COMMIT');
     return report;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 }
 
 /**

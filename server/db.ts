@@ -1,15 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
-import {
-  accessSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  statSync,
-  statfsSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import { createSeedState, CLOUD_ACCOUNTS } from '../src/data/seed';
 import type {
@@ -23,6 +12,8 @@ import type {
   VulnTaskStatus,
   VulnTaskSummary,
 } from '../src/types';
+
+const { Pool } = pg;
 
 export const DEFAULT_ADMIN = {
   username: 'admin',
@@ -45,167 +36,58 @@ export interface UserRecord {
 
 export type AssetInput = Omit<AssetDraft, 'tags'> & { tags: string[] };
 
-const DB_FILE = process.env.DB_FILE ?? resolve(process.cwd(), 'data', 'exposure.db');
-const DB_DIR = dirname(DB_FILE);
-const JOURNAL_MODE = (process.env.DB_JOURNAL_MODE ?? 'auto').trim().toLowerCase();
+/** Pool 与 PoolClient 共有的 query 能力，便于在事务内复用同一套 SQL */
+export type Db = Pick<pg.Pool, 'query'>;
 
-function runtimeIdentity(): string {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 'n/a';
-  const gid = typeof process.getgid === 'function' ? process.getgid() : 'n/a';
-  return `uid=${uid}, gid=${gid}`;
+const poolConfig: pg.PoolConfig = process.env.DATABASE_URL
+  ? { connectionString: process.env.DATABASE_URL }
+  : {
+      host: process.env.PGHOST ?? '127.0.0.1',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'aeyes',
+      password: process.env.PGPASSWORD ?? 'aeyes',
+      database: process.env.PGDATABASE ?? 'aeyes',
+    };
+
+poolConfig.max = Number(process.env.PGPOOL_MAX ?? 10);
+poolConfig.idleTimeoutMillis = 30_000;
+poolConfig.connectionTimeoutMillis = 10_000;
+
+export const pool = new Pool(poolConfig);
+
+pool.on('error', (error) => {
+  console.error('[db] PostgreSQL 连接池空闲连接异常:', error);
+});
+
+function connectionContext(): string {
+  if (process.env.DATABASE_URL) return 'DATABASE_URL';
+  return `host=${poolConfig.host}, port=${poolConfig.port}, database=${poolConfig.database}, user=${poolConfig.user}`;
 }
 
-function databaseContext(): string {
-  const parts = [`file=${DB_FILE}`, `dir=${DB_DIR}`, runtimeIdentity()];
+export async function query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+  text: string,
+  params: unknown[] = [],
+): Promise<pg.QueryResult<T>> {
+  return pool.query<T>(text, params);
+}
+
+/** 在单个连接上执行事务，异常时自动回滚 */
+export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
   try {
-    const stats = statfsSync(DB_DIR);
-    const freeMb = Math.floor((Number(stats.bavail) * Number(stats.bsize)) / 1024 / 1024);
-    parts.push(`free=${freeMb}MB`);
-  } catch {
-    // 文件系统信息不可用时忽略，错误信息仍包含路径与运行用户
-  }
-  return parts.join(', ');
-}
-
-function databaseFilesContext(): string {
-  return ['', '-wal', '-shm']
-    .map((suffix) => `${DB_FILE}${suffix}`)
-    .filter((file) => existsSync(file))
-    .map((file) => {
-      try {
-        const stats = statSync(file);
-        return `${file}(size=${stats.size}, mode=${(stats.mode & 0o777).toString(8)}, uid=${stats.uid})`;
-      } catch {
-        return file;
-      }
-    })
-    .join(', ');
-}
-
-function assertDatabaseWritable(): void {
-  const probe = join(DB_DIR, `.aeyes-write-${process.pid}`);
-  try {
-    writeFileSync(probe, Buffer.alloc(4096));
-    unlinkSync(probe);
-    for (const suffix of ['', '-wal', '-shm']) {
-      const file = `${DB_FILE}${suffix}`;
-      if (existsSync(file)) {
-        accessSync(file, constants.R_OK | constants.W_OK);
-      }
-    }
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
   } catch (error) {
-    try {
-      unlinkSync(probe);
-    } catch {
-      // 探测文件未创建或已删除
-    }
-    throw new Error(
-      `数据库路径不可写: ${databaseContext()}。` +
-        '请确认 /app/data 可写、数据卷非只读，且磁盘空间充足。',
-      { cause: error },
-    );
-  }
-}
-
-function assertSqliteWritable(): void {
-  const probeFile = join(DB_DIR, `.aeyes-sqlite-${process.pid}-${Date.now()}.db`);
-  let probe: DatabaseSync | undefined;
-  try {
-    probe = new DatabaseSync(probeFile);
-    probe.exec('PRAGMA journal_mode = DELETE;');
-    probe.exec('CREATE TABLE probe (id INTEGER PRIMARY KEY, value TEXT);');
-    probe.exec("INSERT INTO probe (value) VALUES ('ok');");
-  } catch (error) {
-    throw new Error(
-      `SQLite 写入探测失败: ${databaseContext()}。` +
-        '目录普通文件可写，但 SQLite 无法创建或写入数据库；' +
-        '通常是网络/共享文件系统、只读挂载、存储 I/O 错误或不支持 SQLite 锁。' +
-        '请改用宿主机本地磁盘上的 Docker 命名卷。',
-      { cause: error },
-    );
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
   } finally {
-    try {
-      probe?.close();
-    } catch {
-      // 写入失败时 close 可能再次抛错，保留原始错误
-    }
-    for (const suffix of ['', '-wal', '-shm']) {
-      try {
-        unlinkSync(`${probeFile}${suffix}`);
-      } catch {
-        // 探测文件可能未创建
-      }
-    }
+    client.release();
   }
 }
 
-function setJournalMode(database: DatabaseSync, mode: 'WAL' | 'DELETE'): void {
-  database.exec(`PRAGMA journal_mode = ${mode};`);
-}
-
-function configureJournalMode(database: DatabaseSync): void {
-  if (JOURNAL_MODE === 'delete') {
-    setJournalMode(database, 'DELETE');
-    return;
-  }
-  if (JOURNAL_MODE === 'wal') {
-    try {
-      setJournalMode(database, 'WAL');
-    } catch (error) {
-      throw new Error(
-        `无法启用 WAL 日志模式: ${databaseContext()}。` +
-          '请确认数据卷支持 WAL，或设置 DB_JOURNAL_MODE=delete。',
-        { cause: error },
-      );
-    }
-    return;
-  }
-
-  try {
-    setJournalMode(database, 'WAL');
-    return;
-  } catch (walError) {
-    console.warn(
-      `[db] WAL 不可用，回退到 DELETE 日志模式: ${(walError as Error).message}`,
-    );
-    try {
-      setJournalMode(database, 'DELETE');
-    } catch (fallbackError) {
-      throw new Error(
-        `SQLite 无法写入 ${databaseContext()}。` +
-          '请检查数据卷读写权限、磁盘空间，以及文件系统是否为 NFS/CIFS；' +
-          '网络文件系统建议设置 DB_JOURNAL_MODE=delete。',
-        { cause: fallbackError },
-      );
-    }
-  }
-}
-
-function logJournalMode(database: DatabaseSync): void {
-  const row = database.prepare('PRAGMA journal_mode').get() as
-    | { journal_mode?: string }
-    | undefined;
-  console.info(`[db] journal_mode=${row?.journal_mode ?? 'unknown'}, ${databaseContext()}`);
-}
-
-try {
-  mkdirSync(DB_DIR, { recursive: true });
-} catch (error) {
-  throw new Error(
-    `无法创建数据库目录: ${databaseContext()}。请检查目录权限与挂载配置。`,
-    { cause: error },
-  );
-}
-assertDatabaseWritable();
-assertSqliteWritable();
-
-export const db = new DatabaseSync(DB_FILE);
-configureJournalMode(db);
-logJournalMode(db);
-db.exec('PRAGMA foreign_keys = ON;');
-
-try {
-  db.exec(`
+const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS assets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -237,7 +119,8 @@ try {
     asset_name TEXT NOT NULL,
     asset_type TEXT NOT NULL,
     detail TEXT NOT NULL,
-    at TEXT NOT NULL
+    at TEXT NOT NULL,
+    actor TEXT
   );
 
   CREATE TABLE IF NOT EXISTS meta (
@@ -251,6 +134,9 @@ try {
     name TEXT NOT NULL,
     role TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    email TEXT,
+    auth_provider TEXT NOT NULL DEFAULT 'local',
+    external_id TEXT,
     created_at TEXT NOT NULL
   );
 
@@ -261,7 +147,7 @@ try {
     started_at TEXT NOT NULL,
     finished_at TEXT NOT NULL,
     total INTEGER NOT NULL,
-    limited INTEGER NOT NULL,
+    limited BOOLEAN NOT NULL,
     results TEXT NOT NULL,
     report TEXT NOT NULL,
     created_at TEXT NOT NULL
@@ -281,49 +167,77 @@ try {
     finished_at TEXT,
     updated_at TEXT NOT NULL
   );
-`);
 
-} catch (error) {
-  throw new Error(
-    `SQLite 表结构初始化失败: ${databaseContext()}。现有文件: ${databaseFilesContext()}。` +
-      '若写入探测已通过，通常是数据库文件或 -wal/-shm 损坏、被其他容器占用，' +
-      '或文件系统不支持 SQLite 锁定。请先备份数据卷，再恢复或重建数据库。',
-    { cause: error },
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    auth_provider TEXT NOT NULL,
+    email TEXT,
+    aad_oid TEXT,
+    aad_tid TEXT,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT
   );
-}
 
-// 兼容旧库：为审计流水补充操作人字段
-const auditColumns = db.prepare('PRAGMA table_info(audit)').all() as unknown as { name: string }[];
-if (!auditColumns.some((column) => column.name === 'actor')) {
-  db.exec('ALTER TABLE audit ADD COLUMN actor TEXT');
-}
+  CREATE TABLE IF NOT EXISTS aad_auth_requests (
+    state TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL,
+    code_verifier TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
 
-// 兼容旧库：为企业目录用户补充来源与外部标识字段
-const userColumns = db.prepare('PRAGMA table_info(users)').all() as unknown as { name: string }[];
-if (!userColumns.some((column) => column.name === 'email')) {
-  db.exec('ALTER TABLE users ADD COLUMN email TEXT');
-}
-if (!userColumns.some((column) => column.name === 'auth_provider')) {
-  db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'local'");
-}
-if (!userColumns.some((column) => column.name === 'external_id')) {
-  db.exec('ALTER TABLE users ADD COLUMN external_id TEXT');
-}
-db.exec(`
+  CREATE TABLE IF NOT EXISTS aad_login_codes (
+    code TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external
-  ON users(auth_provider, external_id)
-  WHERE external_id IS NOT NULL
-`);
+    ON users(auth_provider, external_id)
+    WHERE external_id IS NOT NULL;
+`;
 
-// 兼容旧库：将历史「域名」资产按名称标签数拆分为主域名 / 子域名
-db.prepare(`
-  UPDATE assets
-  SET type = CASE
-    WHEN (length(name) - length(replace(name, '.', ''))) <= 1 THEN 'root-domain'
-    ELSE 'sub-domain'
-  END
-  WHERE type = 'domain'
-`).run();
+/** 建立连接并初始化表结构；服务启动与测试前必须调用 */
+export async function initDb(): Promise<void> {
+  try {
+    await pool.query('SELECT 1');
+  } catch (error) {
+    throw new Error(
+      `无法连接 PostgreSQL（${connectionContext()}）。` +
+        '请确认数据库容器已启动、连接参数正确，且网络可达。',
+      { cause: error },
+    );
+  }
+
+  try {
+    await pool.query(SCHEMA_SQL);
+  } catch (error) {
+    throw new Error(`PostgreSQL 表结构初始化失败（${connectionContext()}）。`, { cause: error });
+  }
+
+  // 兼容历史「域名」资产：按名称标签数拆分主域名 / 子域名
+  await pool.query(`
+    UPDATE assets
+    SET type = CASE
+      WHEN (length(name) - length(replace(name, '.', ''))) <= 1 THEN 'root-domain'
+      ELSE 'sub-domain'
+    END
+    WHERE type = 'domain'
+  `);
+}
+
+export async function closeDb(): Promise<void> {
+  await pool.end();
+}
 
 interface AssetRow {
   id: string;
@@ -395,39 +309,42 @@ const toAudit = (row: AuditRow): AuditEntry => ({
 
 export const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-export function listAssets(): Asset[] {
-  return (db.prepare('SELECT * FROM assets ORDER BY updated_at DESC').all() as unknown as AssetRow[]).map(toAsset);
+export async function listAssets(db: Db = pool): Promise<Asset[]> {
+  const result = await db.query<AssetRow>('SELECT * FROM assets ORDER BY updated_at DESC');
+  return result.rows.map(toAsset);
 }
 
-export function getAsset(id: string): Asset | undefined {
-  const row = db.prepare('SELECT * FROM assets WHERE id = ?').get(id) as unknown as AssetRow | undefined;
+export async function getAsset(id: string, db: Db = pool): Promise<Asset | undefined> {
+  const result = await db.query<AssetRow>('SELECT * FROM assets WHERE id = $1', [id]);
+  const row = result.rows[0];
   return row ? toAsset(row) : undefined;
 }
 
-export function insertAsset(asset: Asset): Asset {
-  db.prepare(
+export async function insertAsset(asset: Asset, db: Db = pool): Promise<Asset> {
+  await db.query(
     `INSERT INTO assets (id, name, type, cloud, region, risk, status, owner, tags, attributes, created_at, updated_at, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    asset.id,
-    asset.name,
-    asset.type,
-    asset.cloud,
-    asset.region,
-    asset.risk,
-    asset.status,
-    asset.owner,
-    JSON.stringify(asset.tags),
-    JSON.stringify(asset.attributes),
-    asset.createdAt,
-    asset.updatedAt,
-    asset.lastSeen,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [
+      asset.id,
+      asset.name,
+      asset.type,
+      asset.cloud,
+      asset.region,
+      asset.risk,
+      asset.status,
+      asset.owner,
+      JSON.stringify(asset.tags),
+      JSON.stringify(asset.attributes),
+      asset.createdAt,
+      asset.updatedAt,
+      asset.lastSeen,
+    ],
   );
   return asset;
 }
 
-export function replaceAsset(id: string, draft: AssetInput): Asset | undefined {
-  const existing = getAsset(id);
+export async function replaceAsset(id: string, draft: AssetInput): Promise<Asset | undefined> {
+  const existing = await getAsset(id);
   if (!existing) return undefined;
   const updated: Asset = {
     ...existing,
@@ -442,73 +359,74 @@ export function replaceAsset(id: string, draft: AssetInput): Asset | undefined {
     attributes: draft.attributes,
     updatedAt: new Date().toISOString(),
   };
-  db.prepare(
-    `UPDATE assets SET name = ?, type = ?, cloud = ?, region = ?, risk = ?, status = ?, owner = ?, tags = ?, attributes = ?, updated_at = ?
-     WHERE id = ?`,
-  ).run(
-    updated.name,
-    updated.type,
-    updated.cloud,
-    updated.region,
-    updated.risk,
-    updated.status,
-    updated.owner,
-    JSON.stringify(updated.tags),
-    JSON.stringify(updated.attributes),
-    updated.updatedAt,
-    id,
+  await pool.query(
+    `UPDATE assets SET name = $1, type = $2, cloud = $3, region = $4, risk = $5, status = $6, owner = $7,
+       tags = $8, attributes = $9, updated_at = $10
+     WHERE id = $11`,
+    [
+      updated.name,
+      updated.type,
+      updated.cloud,
+      updated.region,
+      updated.risk,
+      updated.status,
+      updated.owner,
+      JSON.stringify(updated.tags),
+      JSON.stringify(updated.attributes),
+      updated.updatedAt,
+      id,
+    ],
   );
   return updated;
 }
 
-export function removeAsset(id: string): boolean {
-  const result = db.prepare('DELETE FROM assets WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export async function removeAsset(id: string): Promise<boolean> {
+  const result = await pool.query('DELETE FROM assets WHERE id = $1', [id]);
+  return (result.rowCount ?? 0) > 0;
 }
 
-export function listRelations(): Relation[] {
-  return (db.prepare('SELECT * FROM relations').all() as unknown as RelationRow[]).map(toRelation);
+export async function listRelations(db: Db = pool): Promise<Relation[]> {
+  const result = await db.query<RelationRow>('SELECT * FROM relations');
+  return result.rows.map(toRelation);
 }
 
-export function insertRelation(relation: Relation): Relation {
-  db.prepare('INSERT INTO relations (id, source_id, target_id, type, note) VALUES (?, ?, ?, ?, ?)').run(
-    relation.id,
-    relation.sourceId,
-    relation.targetId,
-    relation.type,
-    relation.note ?? null,
+export async function insertRelation(relation: Relation, db: Db = pool): Promise<Relation> {
+  await db.query(
+    'INSERT INTO relations (id, source_id, target_id, type, note) VALUES ($1, $2, $3, $4, $5)',
+    [relation.id, relation.sourceId, relation.targetId, relation.type, relation.note ?? null],
   );
   return relation;
 }
 
-export function removeRelation(id: string): boolean {
-  const result = db.prepare('DELETE FROM relations WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export async function removeRelation(id: string): Promise<boolean> {
+  const result = await pool.query('DELETE FROM relations WHERE id = $1', [id]);
+  return (result.rowCount ?? 0) > 0;
 }
 
-export function getRelation(id: string): Relation | undefined {
-  const row = db.prepare('SELECT * FROM relations WHERE id = ?').get(id) as unknown as RelationRow | undefined;
+export async function getRelation(id: string): Promise<Relation | undefined> {
+  const result = await pool.query<RelationRow>('SELECT * FROM relations WHERE id = $1', [id]);
+  const row = result.rows[0];
   return row ? toRelation(row) : undefined;
 }
 
-export function listAudit(limit = 100): AuditEntry[] {
-  return (
-    db.prepare('SELECT * FROM audit ORDER BY at DESC LIMIT ?').all(limit) as unknown as AuditRow[]
-  ).map(toAudit);
+export async function listAudit(limit = 100): Promise<AuditEntry[]> {
+  const result = await pool.query<AuditRow>('SELECT * FROM audit ORDER BY at DESC LIMIT $1', [limit]);
+  return result.rows.map(toAudit);
 }
 
-export function addAudit(entry: Omit<AuditEntry, 'id' | 'at'>): AuditEntry {
+export async function addAudit(entry: Omit<AuditEntry, 'id' | 'at'>, db: Db = pool): Promise<AuditEntry> {
   const record: AuditEntry = { ...entry, id: uid('audit'), at: new Date().toISOString() };
-  db.prepare(
-    'INSERT INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  ).run(
-    record.id,
-    record.action,
-    record.assetName,
-    record.assetType,
-    record.detail,
-    record.at,
-    record.actor ?? '系统',
+  await db.query(
+    'INSERT INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [
+      record.id,
+      record.action,
+      record.assetName,
+      record.assetType,
+      record.detail,
+      record.at,
+      record.actor ?? '系统',
+    ],
   );
   return record;
 }
@@ -541,30 +459,30 @@ const RISK_LABELS: Record<RiskLevel, string> = {
  * 在同一事务内提交「扫描结果 + 资产风险等级 + 审计日志」。
  * 任意一步失败都会整体回滚，避免漏洞已落库但资产风险未同步。
  */
-export function commitVulnScanStep(task: VulnTask, updates: VulnRiskUpdate[]): VulnRiskChange[] {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    updateVulnTask(task);
+export async function commitVulnScanStep(task: VulnTask, updates: VulnRiskUpdate[]): Promise<VulnRiskChange[]> {
+  return withTransaction(async (client) => {
+    await updateVulnTask(task, client);
 
     const now = new Date().toISOString();
     const changes: VulnRiskChange[] = [];
-    const updateRisk = db.prepare('UPDATE assets SET risk = ?, updated_at = ? WHERE id = ?');
-    const insertAudit = db.prepare(
-      'INSERT INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    );
 
-    updates.forEach((update) => {
-      const asset = getAsset(update.assetId);
-      if (!asset || asset.risk === update.risk) return;
-      updateRisk.run(update.risk, now, asset.id);
-      insertAudit.run(
-        uid('audit'),
-        'scan',
-        asset.name,
-        asset.type,
-        `${update.reason}（风险等级 ${RISK_LABELS[asset.risk]} → ${RISK_LABELS[update.risk]}）`,
+    for (const update of updates) {
+      const asset = await getAsset(update.assetId, client);
+      if (!asset || asset.risk === update.risk) continue;
+      await client.query('UPDATE assets SET risk = $1, updated_at = $2 WHERE id = $3', [
+        update.risk,
         now,
-        update.actor ?? '漏洞扫描引擎',
+        asset.id,
+      ]);
+      await addAudit(
+        {
+          action: 'scan',
+          assetName: asset.name,
+          assetType: asset.type,
+          detail: `${update.reason}（风险等级 ${RISK_LABELS[asset.risk]} → ${RISK_LABELS[update.risk]}）`,
+          actor: update.actor ?? '漏洞扫描引擎',
+        },
+        client,
       );
       changes.push({
         assetId: asset.id,
@@ -574,14 +492,10 @@ export function commitVulnScanStep(task: VulnTask, updates: VulnRiskUpdate[]): V
         to: update.risk,
         at: now,
       });
-    });
+    }
 
-    db.exec('COMMIT');
     return changes;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
 }
 
 export interface ScanRunRecord {
@@ -598,54 +512,53 @@ export interface ScanRunRecord {
 }
 
 /** 保存一次扫描的原始结果与处理报告，保证全量留痕 */
-export function insertScanRun(run: ScanRunRecord): void {
-  db.prepare(
+export async function insertScanRun(run: ScanRunRecord, db: Db = pool): Promise<void> {
+  await db.query(
     `INSERT INTO scan_runs (id, query, scope, started_at, finished_at, total, limited, results, report, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    run.id,
-    run.query,
-    run.scope,
-    run.startedAt,
-    run.finishedAt,
-    run.total,
-    run.limited ? 1 : 0,
-    run.results,
-    run.report,
-    run.createdAt,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      run.id,
+      run.query,
+      run.scope,
+      run.startedAt,
+      run.finishedAt,
+      run.total,
+      run.limited,
+      run.results,
+      run.report,
+      run.createdAt,
+    ],
   );
 }
 
 /** 回填历史扫描批次的报告（例如补充逐条明细），原始结果不动 */
-export function updateScanRunReport(id: string, report: string): void {
-  db.prepare('UPDATE scan_runs SET report = ? WHERE id = ?').run(report, id);
+export async function updateScanRunReport(id: string, report: string): Promise<void> {
+  await pool.query('UPDATE scan_runs SET report = $1 WHERE id = $2', [report, id]);
 }
 
-export function listScanRuns(limit = 20): Omit<ScanRunRecord, 'results'>[] {
-  return (
-    db
-      .prepare(
-        `SELECT id, query, scope, started_at, finished_at, total, limited, report, created_at
-         FROM scan_runs ORDER BY created_at DESC LIMIT ?`,
-      )
-      .all(limit) as unknown as Array<{
-      id: string;
-      query: string;
-      scope: string;
-      started_at: string;
-      finished_at: string;
-      total: number;
-      limited: number;
-      report: string;
-      created_at: string;
-    }>
-  ).map((row) => ({
+export async function listScanRuns(limit = 20): Promise<Omit<ScanRunRecord, 'results'>[]> {
+  const result = await pool.query<{
+    id: string;
+    query: string;
+    scope: string;
+    started_at: string;
+    finished_at: string;
+    total: number;
+    limited: boolean;
+    report: string;
+    created_at: string;
+  }>(
+    `SELECT id, query, scope, started_at, finished_at, total, limited, report, created_at
+     FROM scan_runs ORDER BY created_at DESC LIMIT $1`,
+    [limit],
+  );
+  return result.rows.map((row) => ({
     id: row.id,
     query: row.query,
     scope: row.scope,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
-    total: row.total,
+    total: Number(row.total),
     limited: Boolean(row.limited),
     report: row.report,
     createdAt: row.created_at,
@@ -653,26 +566,23 @@ export function listScanRuns(limit = 20): Omit<ScanRunRecord, 'results'>[] {
 }
 
 /** 读取最近一次扫描批次的完整记录（含原始结果），用于页面刷新后恢复 */
-export function getLatestScanRun(): ScanRunRecord | undefined {
-  const row = db
-    .prepare(
-      `SELECT id, query, scope, started_at, finished_at, total, limited, results, report, created_at
-       FROM scan_runs ORDER BY created_at DESC LIMIT 1`,
-    )
-    .get() as unknown as
-    | {
-        id: string;
-        query: string;
-        scope: string;
-        started_at: string;
-        finished_at: string;
-        total: number;
-        limited: number;
-        results: string;
-        report: string;
-        created_at: string;
-      }
-    | undefined;
+export async function getLatestScanRun(): Promise<ScanRunRecord | undefined> {
+  const result = await pool.query<{
+    id: string;
+    query: string;
+    scope: string;
+    started_at: string;
+    finished_at: string;
+    total: number;
+    limited: boolean;
+    results: string;
+    report: string;
+    created_at: string;
+  }>(
+    `SELECT id, query, scope, started_at, finished_at, total, limited, results, report, created_at
+     FROM scan_runs ORDER BY created_at DESC LIMIT 1`,
+  );
+  const row = result.rows[0];
   if (!row) return undefined;
   return {
     id: row.id,
@@ -680,7 +590,7 @@ export function getLatestScanRun(): ScanRunRecord | undefined {
     scope: row.scope,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
-    total: row.total,
+    total: Number(row.total),
     limited: Boolean(row.limited),
     results: row.results,
     report: row.report,
@@ -720,69 +630,68 @@ function toVulnTask(row: VulnTaskRow): VulnTask {
   };
 }
 
-export function insertVulnTask(task: VulnTask): void {
-  db.prepare(
+export async function insertVulnTask(task: VulnTask): Promise<void> {
+  await pool.query(
     `INSERT INTO vuln_scan_tasks
       (id, name, status, config, stats, results, message, operator, created_at, started_at, finished_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    task.id,
-    task.name,
-    task.status,
-    JSON.stringify(task.config),
-    JSON.stringify(task.stats),
-    JSON.stringify(task.results),
-    task.message ?? null,
-    task.operator ?? null,
-    task.createdAt,
-    task.startedAt ?? null,
-    task.finishedAt ?? null,
-    task.updatedAt,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      task.id,
+      task.name,
+      task.status,
+      JSON.stringify(task.config),
+      JSON.stringify(task.stats),
+      JSON.stringify(task.results),
+      task.message ?? null,
+      task.operator ?? null,
+      task.createdAt,
+      task.startedAt ?? null,
+      task.finishedAt ?? null,
+      task.updatedAt,
+    ],
   );
 }
 
-export function updateVulnTask(task: VulnTask): void {
-  db.prepare(
+export async function updateVulnTask(task: VulnTask, db: Db = pool): Promise<void> {
+  await db.query(
     `UPDATE vuln_scan_tasks
-     SET name = ?, status = ?, config = ?, stats = ?, results = ?, message = ?, operator = ?,
-         started_at = ?, finished_at = ?, updated_at = ?
-     WHERE id = ?`,
-  ).run(
-    task.name,
-    task.status,
-    JSON.stringify(task.config),
-    JSON.stringify(task.stats),
-    JSON.stringify(task.results),
-    task.message ?? null,
-    task.operator ?? null,
-    task.startedAt ?? null,
-    task.finishedAt ?? null,
-    task.updatedAt,
-    task.id,
+     SET name = $1, status = $2, config = $3, stats = $4, results = $5, message = $6, operator = $7,
+         started_at = $8, finished_at = $9, updated_at = $10
+     WHERE id = $11`,
+    [
+      task.name,
+      task.status,
+      JSON.stringify(task.config),
+      JSON.stringify(task.stats),
+      JSON.stringify(task.results),
+      task.message ?? null,
+      task.operator ?? null,
+      task.startedAt ?? null,
+      task.finishedAt ?? null,
+      task.updatedAt,
+      task.id,
+    ],
   );
 }
 
-export function getVulnTask(id: string): VulnTask | undefined {
-  const row = db.prepare('SELECT * FROM vuln_scan_tasks WHERE id = ?').get(id) as unknown as VulnTaskRow | undefined;
+export async function getVulnTask(id: string): Promise<VulnTask | undefined> {
+  const result = await pool.query<VulnTaskRow>('SELECT * FROM vuln_scan_tasks WHERE id = $1', [id]);
+  const row = result.rows[0];
   return row ? toVulnTask(row) : undefined;
 }
 
-export function removeVulnTask(id: string): boolean {
-  const result = db.prepare('DELETE FROM vuln_scan_tasks WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+export async function removeVulnTask(id: string): Promise<boolean> {
+  const result = await pool.query('DELETE FROM vuln_scan_tasks WHERE id = $1', [id]);
+  return (result.rowCount ?? 0) > 0;
 }
 
-export function listVulnTasks(limit = 30): VulnTaskSummary[] {
-  return (
-    db
-      .prepare(
-        `SELECT id, name, status, config, stats, message, operator, created_at, started_at, finished_at, updated_at
-         FROM vuln_scan_tasks ORDER BY created_at DESC LIMIT ?`,
-      )
-      .all(limit) as unknown as Array<
-      Omit<VulnTaskRow, 'results'>
-    >
-  ).map((row) => {
+export async function listVulnTasks(limit = 30): Promise<VulnTaskSummary[]> {
+  const result = await pool.query<Omit<VulnTaskRow, 'results'>>(
+    `SELECT id, name, status, config, stats, message, operator, created_at, started_at, finished_at, updated_at
+     FROM vuln_scan_tasks ORDER BY created_at DESC LIMIT $1`,
+    [limit],
+  );
+  return result.rows.map((row) => {
     const task = toVulnTask({ ...row, results: '[]' });
     return {
       id: task.id,
@@ -801,133 +710,115 @@ export function listVulnTasks(limit = 30): VulnTaskSummary[] {
 }
 
 /** 读取包含完整扫描结果的漏洞任务，用于统计聚合 */
-export function listVulnTaskDetails(limit = 200): VulnTask[] {
-  return (
-    db
-      .prepare('SELECT * FROM vuln_scan_tasks ORDER BY created_at DESC LIMIT ?')
-      .all(limit) as unknown as VulnTaskRow[]
-  ).map(toVulnTask);
+export async function listVulnTaskDetails(limit = 200): Promise<VulnTask[]> {
+  const result = await pool.query<VulnTaskRow>(
+    'SELECT * FROM vuln_scan_tasks ORDER BY created_at DESC LIMIT $1',
+    [limit],
+  );
+  return result.rows.map(toVulnTask);
 }
 
 /** 服务重启后，将未完成的漏洞扫描任务标记为已中断 */
-export function markInterruptedVulnTasks(): number {
+export async function markInterruptedVulnTasks(): Promise<number> {
   const now = new Date().toISOString();
-  const result = db
-    .prepare(
-      `UPDATE vuln_scan_tasks
-       SET status = 'stopped', message = ?, finished_at = ?, updated_at = ?
-       WHERE status IN ('pending', 'running', 'paused')`,
-    )
-    .run('服务重启，任务已中断', now, now);
-  return Number(result.changes);
+  const result = await pool.query(
+    `UPDATE vuln_scan_tasks
+     SET status = 'stopped', message = $1, finished_at = $2, updated_at = $3
+     WHERE status IN ('pending', 'running', 'paused')`,
+    ['服务重启，任务已中断', now, now],
+  );
+  return result.rowCount ?? 0;
 }
 
-export function readMeta<T>(key: string): T | undefined {
-  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as unknown as { value: string } | undefined;
+export async function readMeta<T>(key: string): Promise<T | undefined> {
+  const result = await pool.query<{ value: string }>('SELECT value FROM meta WHERE key = $1', [key]);
+  const row = result.rows[0];
   return row ? (JSON.parse(row.value) as T) : undefined;
 }
 
-export function writeMeta(key: string, value: unknown): void {
-  db.prepare(
-    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-  ).run(key, JSON.stringify(value));
+export async function writeMeta(key: string, value: unknown, db: Db = pool): Promise<void> {
+  await db.query(
+    'INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    [key, JSON.stringify(value)],
+  );
 }
 
-export function loadState(): StoreState {
-  return { assets: listAssets(), relations: listRelations(), audit: listAudit(200) };
+export async function loadState(): Promise<StoreState> {
+  const [assets, relations, audit] = await Promise.all([listAssets(), listRelations(), listAudit(200)]);
+  return { assets, relations, audit };
 }
 
-export function seedDatabase(force = false): StoreState {
-  const count = db.prepare('SELECT COUNT(*) AS n FROM assets').get() as unknown as { n: number };
-  if (count.n > 0 && !force) {
-    seedDefaultUser();
+export async function seedDatabase(force = false): Promise<StoreState> {
+  const countResult = await pool.query<{ n: string }>('SELECT COUNT(*) AS n FROM assets');
+  const count = Number(countResult.rows[0]?.n ?? 0);
+  if (count > 0 && !force) {
+    await seedDefaultUser();
     return loadState();
   }
 
-  if (force) {
-    db.exec('DELETE FROM relations; DELETE FROM assets; DELETE FROM audit;');
-  }
-
   const seed = createSeedState();
-  const insert = db.prepare(
-    `INSERT INTO assets (id, name, type, cloud, region, risk, status, owner, tags, attributes, created_at, updated_at, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  db.exec('BEGIN');
-  try {
-    seed.assets.forEach((asset) => {
-      insert.run(
-        asset.id,
-        asset.name,
-        asset.type,
-        asset.cloud,
-        asset.region,
-        asset.risk,
-        asset.status,
-        asset.owner,
-        JSON.stringify(asset.tags),
-        JSON.stringify(asset.attributes),
-        asset.createdAt,
-        asset.updatedAt,
-        asset.lastSeen,
+
+  await withTransaction(async (client) => {
+    if (force) {
+      await client.query('DELETE FROM relations; DELETE FROM assets; DELETE FROM audit;');
+    }
+
+    for (const asset of seed.assets) {
+      await insertAsset(asset, client);
+    }
+    for (const relation of seed.relations) {
+      await insertRelation(relation, client);
+    }
+    for (const entry of seed.audit) {
+      await client.query(
+        `INSERT INTO audit (id, action, asset_name, asset_type, detail, at, actor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING`,
+        [entry.id, entry.action, entry.assetName, entry.assetType, entry.detail, entry.at, entry.actor ?? '系统'],
       );
-    });
-    const insertRelation = db.prepare(
-      'INSERT INTO relations (id, source_id, target_id, type, note) VALUES (?, ?, ?, ?, ?)',
-    );
-    seed.relations.forEach((relation) => {
-      insertRelation.run(relation.id, relation.sourceId, relation.targetId, relation.type, relation.note ?? null);
-    });
-    const insertAudit = db.prepare(
-      'INSERT OR IGNORE INTO audit (id, action, asset_name, asset_type, detail, at, actor) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    );
-    seed.audit.forEach((entry) => {
-      insertAudit.run(entry.id, entry.action, entry.assetName, entry.assetType, entry.detail, entry.at, entry.actor ?? '系统');
-    });
+    }
+
     const syncMap: Record<string, string> = {};
     CLOUD_ACCOUNTS.forEach((account) => {
       syncMap[account.id] = account.syncAt;
     });
-    writeMeta('account_sync', syncMap);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
-  seedDefaultUser();
+    await writeMeta('account_sync', syncMap, client);
+  });
+
+  await seedDefaultUser();
   return loadState();
 }
 
-export function seedDefaultUser(): void {
-  const count = db.prepare('SELECT COUNT(*) AS n FROM users').get() as unknown as { n: number };
-  if (count.n > 0) return;
-  db.prepare('INSERT INTO users (id, username, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-    uid('user'),
-    DEFAULT_ADMIN.username,
-    DEFAULT_ADMIN.name,
-    DEFAULT_ADMIN.role,
-    bcrypt.hashSync(DEFAULT_ADMIN.password, 10),
-    new Date().toISOString(),
+export async function seedDefaultUser(): Promise<void> {
+  const countResult = await pool.query<{ n: string }>('SELECT COUNT(*) AS n FROM users');
+  if (Number(countResult.rows[0]?.n ?? 0) > 0) return;
+  await pool.query(
+    'INSERT INTO users (id, username, name, role, password_hash, created_at) VALUES ($1, $2, $3, $4, $5, $6)',
+    [
+      uid('user'),
+      DEFAULT_ADMIN.username,
+      DEFAULT_ADMIN.name,
+      DEFAULT_ADMIN.role,
+      bcrypt.hashSync(DEFAULT_ADMIN.password, 10),
+      new Date().toISOString(),
+    ],
   );
   console.log(`[auth] 已创建默认管理员：${DEFAULT_ADMIN.username}`);
 }
 
-export function findUserByUsername(username: string): UserRecord | undefined {
-  const row = db
-    .prepare('SELECT * FROM users WHERE username = ?')
-    .get(username) as unknown as
-    | {
-        id: string;
-        username: string;
-        name: string;
-        role: string;
-        password_hash: string;
-        email: string | null;
-        auth_provider: string | null;
-        external_id: string | null;
-        created_at: string;
-      }
-    | undefined;
+export async function findUserByUsername(username: string): Promise<UserRecord | undefined> {
+  const result = await pool.query<{
+    id: string;
+    username: string;
+    name: string;
+    role: string;
+    password_hash: string;
+    email: string | null;
+    auth_provider: string | null;
+    external_id: string | null;
+    created_at: string;
+  }>('SELECT * FROM users WHERE username = $1', [username]);
+  const row = result.rows[0];
   if (!row) return undefined;
   return {
     id: row.id,
@@ -942,10 +833,12 @@ export function findUserByUsername(username: string): UserRecord | undefined {
   };
 }
 
-export function findExternalUser(provider: 'aad', externalId: string): UserRecord | undefined {
-  const row = db
-    .prepare('SELECT username FROM users WHERE auth_provider = ? AND external_id = ?')
-    .get(provider, externalId) as unknown as { username: string } | undefined;
+export async function findExternalUser(provider: 'aad', externalId: string): Promise<UserRecord | undefined> {
+  const result = await pool.query<{ username: string }>(
+    'SELECT username FROM users WHERE auth_provider = $1 AND external_id = $2',
+    [provider, externalId],
+  );
+  const row = result.rows[0];
   return row ? findUserByUsername(row.username) : undefined;
 }
 
@@ -962,35 +855,38 @@ export interface ExternalUserInput {
  * 创建或更新企业目录用户。
  * 以 (auth_provider, external_id) 作为稳定标识，避免邮箱或显示名变更导致重复账号。
  */
-export function upsertExternalUser(input: ExternalUserInput): UserRecord {
-  const existing = db
-    .prepare('SELECT * FROM users WHERE auth_provider = ? AND external_id = ?')
-    .get(input.provider, input.externalId) as unknown as { id: string } | undefined;
+export async function upsertExternalUser(input: ExternalUserInput): Promise<UserRecord> {
+  const existingResult = await pool.query<{ id: string }>(
+    'SELECT id FROM users WHERE auth_provider = $1 AND external_id = $2',
+    [input.provider, input.externalId],
+  );
+  const existing = existingResult.rows[0];
 
   if (existing) {
-    db.prepare('UPDATE users SET name = ?, email = ?, role = ? WHERE id = ?').run(
+    await pool.query('UPDATE users SET name = $1, email = $2, role = $3 WHERE id = $4', [
       input.name,
       input.email ?? null,
       input.role,
       existing.id,
-    );
-    const record = findUserByUsernameById(existing.id);
+    ]);
+    const record = await findUserById(existing.id);
     if (record) return record;
   }
 
   let username = input.username;
   let suffix = 1;
-  while (findUserByUsername(username)) {
+  while (await findUserByUsername(username)) {
     username = `${input.username}#${input.provider}${suffix > 1 ? suffix : ''}`;
     suffix += 1;
   }
 
   const id = uid('user');
   const createdAt = new Date().toISOString();
-  db.prepare(
+  await pool.query(
     `INSERT INTO users (id, username, name, role, password_hash, email, auth_provider, external_id, created_at)
-     VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)`,
-  ).run(id, username, input.name, input.role, input.email ?? null, input.provider, input.externalId, createdAt);
+     VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8)`,
+    [id, username, input.name, input.role, input.email ?? null, input.provider, input.externalId, createdAt],
+  );
 
   return {
     id,
@@ -1005,9 +901,8 @@ export function upsertExternalUser(input: ExternalUserInput): UserRecord {
   };
 }
 
-function findUserByUsernameById(id: string): UserRecord | undefined {
-  const row = db.prepare('SELECT username FROM users WHERE id = ?').get(id) as unknown as
-    | { username: string }
-    | undefined;
+async function findUserById(id: string): Promise<UserRecord | undefined> {
+  const result = await pool.query<{ username: string }>('SELECT username FROM users WHERE id = $1', [id]);
+  const row = result.rows[0];
   return row ? findUserByUsername(row.username) : undefined;
 }

@@ -5,26 +5,28 @@
 ## 1. 部署架构
 
 ```text
-浏览器 ──HTTPS:8787──> api-edge ──> api 容器 ──> aeyes-data 卷
-第三方 AI ──HTTP:8790──> mcp-edge ──> mcp 容器 ──> aeyes-data 卷（只读）
+浏览器 ──HTTPS:8787──> api-edge ──> api 容器 ──> backend ──> postgres 容器 ──> postgres-data 卷
+第三方 AI ──HTTP:8790──> mcp-edge ──> mcp 容器 ──> backend ──> api:8787
                                       │
-                                      └──backend（internal）──> api:8787
+                                      └──> aeyes-data 卷（只读，仅 CA 证书）
+宿主机 psql ──5432──> db-edge ──> postgres 容器
 ```
 
 | 服务 | 作用 | 对外端口 | 持久化 |
 | --- | --- | --- | --- |
-| `api` | Web UI、REST API、SQLite 数据库、自签名 TLS | `8787`（HTTPS） | `/app/data` 读写 |
+| `postgres` | PostgreSQL 16 业务数据库 | `5432`（默认仅本机） | `/var/lib/postgresql/data` |
+| `api` | Web UI、REST API、自签名 TLS | `8787`（HTTPS） | `/app/data` 仅存证书 |
 | `mcp` | MCP Streamable HTTP 服务 | `8790` | `/app/data` 只读，仅读取 CA 证书 |
 
-两个容器使用同一镜像 `aeyes-exposure:${IMAGE_TAG}`，MCP 通过覆盖 command 启动。
+`api` 与 `mcp` 使用同一镜像 `aeyes-exposure:${IMAGE_TAG}`，MCP 通过覆盖 command 启动。
 
 ## 2. 前置依赖
 
 - Linux 服务器，x86_64 或 arm64；
 - Docker Engine 24+；
 - Docker Compose v2；
-- 至少 2 核 CPU、2 GB 内存、5 GB 可用磁盘；
-- 宿主机端口 `8787`、`8790` 未被占用；
+- 至少 2 核 CPU、2 GB 内存、10 GB 可用磁盘；
+- 宿主机端口 `8787`、`8790`、`5432` 未被占用；
 - 如需资产扫描，服务器需能访问 FOFA 或自建检索接口；
 - 如使用 Windows / macOS 开发机，Docker Desktop 同样适用。
 
@@ -59,6 +61,10 @@ chmod 600 .env
 
 | 变量 | 说明 | 是否必填 |
 | --- | --- | --- |
+| `POSTGRES_DB` / `POSTGRES_USER` | 数据库名与账号，默认 `aeyes` | 建议修改 |
+| `POSTGRES_PASSWORD` | 数据库密码，仅首次初始化生效 | 必填，建议修改 |
+| `POSTGRES_PORT` / `POSTGRES_BIND_ADDRESS` | 宿主机端口与监听地址，默认 `5432` / `127.0.0.1` | 端口冲突或远程访问时修改 |
+| `PGUSER` / `PGPASSWORD` / `PGDATABASE` | API 连接数据库的凭据，必须与 `POSTGRES_*` 对应 | 必填 |
 | `FOFA_EMAIL` / `FOFA_KEY` | FOFA 账号凭证，留空时扫描功能禁用 | 扫描场景必填 |
 | `MCP_API_KEYS` | 第三方 AI 访问密钥，格式 `key:clientId:scopes` | 必填 |
 | `MCP_API_PASSWORD` | MCP 调用业务 API 的服务账号密码 | 必填，建议修改 |
@@ -86,6 +92,14 @@ $rng.GetBytes($bytes)
 配置示例：
 
 ```dotenv
+POSTGRES_DB=aeyes
+POSTGRES_USER=aeyes
+POSTGRES_PASSWORD=请替换为强密码
+POSTGRES_PORT=5432
+PGUSER=aeyes
+PGPASSWORD=请替换为强密码
+PGDATABASE=aeyes
+
 FOFA_EMAIL=your-fofa-email
 FOFA_KEY=your-fofa-key
 MCP_API_KEYS=9f2c4a7d1b8e6f03a5c9d2e7b4f81a6d:third-party-ai:read
@@ -121,13 +135,14 @@ docker compose up -d --build
 docker compose ps
 ```
 
-预期两个服务均为 `healthy`。首次启动会：
+预期三个服务均为 `healthy`（`data-init` 为 `Exited (0)`）。首次启动会：
 
 1. 构建前端与运行镜像；
-2. 创建命名卷 `aeyes-data`；
-3. 初始化 SQLite 数据库与默认管理员；
-4. 在 `/app/data/tls` 生成自签名证书；
-5. API 健康后启动 MCP。
+2. 创建命名卷 `aeyes-postgres-data` 与 `aeyes-data`；
+3. 启动 PostgreSQL 并等待 `pg_isready` 通过；
+4. 初始化表结构、默认管理员与内置演示数据；
+5. 在 `/app/data/tls` 生成自签名证书；
+6. API 健康后启动 MCP。
 
 ### 4.2 验证 API
 
@@ -136,6 +151,14 @@ curl -k https://127.0.0.1:8787/api/health
 ```
 
 预期返回包含 `"ok": true`。
+
+验证数据库：
+
+```bash
+docker compose exec postgres pg_isready -U aeyes -d aeyes
+docker compose exec postgres psql -U aeyes -d aeyes -c '\dt'
+docker compose exec postgres psql -U aeyes -d aeyes -c 'select count(*) from assets;'
+```
 
 浏览器访问：
 
@@ -192,48 +215,63 @@ curl -s http://127.0.0.1:8790/mcp \
 
 ### 5.1 持久化内容
 
-命名卷 `aeyes-data` 挂载到容器的 `/app/data`，包含：
+| 命名卷 | 容器路径 | 内容 |
+| --- | --- | --- |
+| `aeyes-postgres-data` | `/var/lib/postgresql/data` | PostgreSQL 全部业务数据 |
+| `aeyes-data` | `/app/data`（api 读写 / mcp 只读） | 自签名证书与私钥（`tls/`） |
 
-```text
-/app/data/exposure.db     SQLite 业务数据库
-/app/data/tls/            自签名证书与私钥
-```
-
-`docker compose down` 只删除容器和网络，保留数据卷；`docker compose down -v` 会删除数据卷，属于危险操作。
+`docker compose down` 只删除容器和网络，保留数据卷；`docker compose down -v` 会删除全部数据卷，属于危险操作。
 
 ```bash
+docker volume inspect aeyes-postgres-data
 docker volume inspect aeyes-data
-docker compose exec api ls -lh /app/data
+docker compose exec postgres psql -U aeyes -d aeyes -c '\dt'
 ```
 
 ### 5.2 备份
 
-先停止 API，确保 SQLite 写入完成：
+逻辑备份（推荐）：
 
 ```bash
 mkdir -p backups
-docker compose stop api
-docker run --rm \
-  -v aeyes-data:/data:ro \
-  -v "$PWD/backups":/backup \
-  alpine sh -c 'tar czf /backup/aeyes-$(date +%Y%m%d-%H%M%S).tar.gz -C /data .'
-docker compose start api
+docker compose exec -T postgres pg_dump -U aeyes -d aeyes -Fc \
+  > backups/aeyes-$(date +%Y%m%d-%H%M%S).dump
 ```
 
-如果修改过 `DATA_VOLUME_NAME`，请将命令中的 `aeyes-data` 替换为实际卷名。
+卷级快照（需先停止写入）：
+
+```bash
+docker compose stop api mcp
+docker run --rm \
+  -v aeyes-postgres-data:/data:ro \
+  -v "$PWD/backups":/backup \
+  alpine sh -c 'tar czf /backup/postgres-$(date +%Y%m%d-%H%M%S).tar.gz -C /data .'
+docker compose start api mcp
+```
+
+如果修改过 `POSTGRES_VOLUME_NAME`，请将命令中的 `aeyes-postgres-data` 替换为实际卷名。
 
 ### 5.3 恢复
 
 ```bash
+docker compose stop api mcp
+docker compose exec -T postgres pg_restore -U aeyes -d aeyes --clean --if-exists \
+  < backups/aeyes-20260101-120000.dump
+docker compose start api mcp
+```
+
+卷级恢复：
+
+```bash
 docker compose down
 docker run --rm \
-  -v aeyes-data:/data \
+  -v aeyes-postgres-data:/data \
   -v "$PWD/backups":/backup \
-  alpine sh -c 'rm -rf /data/* && tar xzf /backup/aeyes-20260101-120000.tar.gz -C /data'
+  alpine sh -c 'rm -rf /data/* && tar xzf /backup/postgres-20260101-120000.tar.gz -C /data'
 docker compose up -d
 ```
 
-恢复后如出现权限错误，修正卷属主：
+恢复后如证书卷权限错误，修正属主：
 
 ```bash
 docker run --rm -v aeyes-data:/data alpine chown -R 1000:1000 /data
@@ -245,13 +283,16 @@ docker run --rm -v aeyes-data:/data alpine chown -R 1000:1000 /data
 | --- | --- | --- | --- |
 | `api-edge` | `api` | 是 | 浏览器访问 Web / REST API |
 | `mcp-edge` | `mcp` | 是 | 第三方 AI 访问 MCP |
-| `backend` | `api`、`mcp` | 否（internal） | API 与 MCP 内部通信 |
+| `backend` | `api`、`mcp`、`postgres` | 否（internal） | API / MCP 与 PostgreSQL 内部通信 |
+| `db-edge` | `postgres` | 是 | 仅用于向宿主机发布 `5432` 端口 |
 
 关键规则：
 
 - MCP 只通过 `https://api:8787` 走 `backend` 调用 API，不经过宿主机端口；
+- API 通过 `postgres:5432` 走 `backend` 访问数据库；
 - `backend` 设置为 `internal: true`，不提供外部网关；
-- MCP 以只读方式挂载数据卷，无法修改数据库；
+- PostgreSQL 默认仅绑定宿主机 `127.0.0.1`，需要远程访问时显式设置 `POSTGRES_BIND_ADDRESS=0.0.0.0` 并配置防火墙；
+- MCP 以只读方式挂载证书卷，无法修改数据库；
 - MCP 根文件系统只读，`cap_drop: ALL`，并启用 `no-new-privileges`；
 - API 与 MCP 分别使用独立对外网络，浏览器无法通过 `api-edge` 访问 MCP；
 - 两个容器都丢弃 Linux capabilities，且不以 root 运行。
@@ -386,21 +427,22 @@ chmod 600 .env
 
 ### 8.3 修改默认管理员密码
 
-默认账号仅用于首次初始化。先停止 API，避免 SQLite 写入冲突：
+默认账号仅用于首次初始化。直接通过 psql 更新管理员密码哈希：
 
 ```bash
-docker compose stop api
-docker compose run --rm --no-deps -e NEW_ADMIN_PASSWORD='替换为强密码' api \
-  node --input-type=module -e "
-import bcrypt from 'bcryptjs';
-import { DatabaseSync } from 'node:sqlite';
-const db = new DatabaseSync('/app/data/exposure.db');
-const hash = bcrypt.hashSync(process.env.NEW_ADMIN_PASSWORD, 10);
-db.prepare('UPDATE users SET password_hash = ? WHERE username = ?').run(hash, 'admin');
-db.close();
-console.log('admin password updated');
-"
-docker compose start api
+# 1. 在项目根目录生成 bcrypt 哈希（使用镜像内已安装的 bcryptjs）
+HASH=$(node --input-type=module -e "import bcrypt from 'bcryptjs'; console.log(bcrypt.hashSync(process.argv[1], 10));" '替换为强密码')
+
+# 2. 写入 PostgreSQL
+docker compose exec -T postgres psql -U aeyes -d aeyes \
+  -c "UPDATE users SET password_hash = '${HASH}' WHERE username = 'admin';"
+```
+
+也可先进入交互式 psql：
+
+```bash
+docker compose exec postgres psql -U aeyes -d aeyes
+# UPDATE users SET password_hash = '<bcrypt hash>' WHERE username = 'admin';
 ```
 
 MCP 会在 API 恢复后自动通过健康检查，无需重建容器。
@@ -417,14 +459,16 @@ MCP 会在 API 恢复后自动通过健康检查，无需重建容器。
 ### 9.1 容器一直 unhealthy
 
 ```bash
+docker compose logs --tail=100 postgres
 docker compose logs --tail=100 api
 docker compose logs --tail=100 mcp
 ```
 
 常见原因：
 
-- 端口被占用：修改 `API_HTTPS_PORT` / `MCP_PORT`；
-- 数据卷权限错误：执行第 5.3 节的 `chown`；
+- 端口被占用：修改 `API_HTTPS_PORT` / `MCP_PORT` / `POSTGRES_PORT`；
+- 数据库未就绪或认证失败：检查 `POSTGRES_*` 与 `PG*` 是否一致，见 README 8.2 / 8.18；
+- 证书卷权限错误：执行第 5.3 节的 `chown`；
 - TLS 证书生成失败：检查 `/app/data` 是否可写；
 - MCP 启动早于 API：`depends_on` 已配置健康依赖，通常无需处理，重启 MCP 即可。
 

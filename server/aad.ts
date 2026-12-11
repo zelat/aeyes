@@ -245,13 +245,13 @@ function roleMapping(config: AadConfig): AadRoleMapping {
   };
 }
 
-function ensureUser(
+async function ensureUser(
   config: AadConfig,
   identity: ReturnType<typeof readAadIdentity>,
   role: 'admin' | 'analyst',
-): SessionUser | undefined {
+): Promise<SessionUser | undefined> {
   if (config.autoProvision) {
-    const record = upsertExternalUser({
+    const record = await upsertExternalUser({
       provider: 'aad',
       externalId: identity.oid,
       username: identity.username,
@@ -269,7 +269,7 @@ function ensureUser(
     };
   }
 
-  const record = findExternalUser('aad', identity.oid);
+  const record = await findExternalUser('aad', identity.oid);
   if (!record) return undefined;
   return {
     id: record.id,
@@ -311,7 +311,7 @@ export function registerAadRoutes(app: Express): void {
       const nonce = randomToken(24);
       const codeVerifier = randomToken(32);
       const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
-      const authRequest = createAadAuthRequest({ nonce, codeVerifier, redirectUri });
+      const authRequest = await createAadAuthRequest({ nonce, codeVerifier, redirectUri });
       setStateCookie(res, authRequest.state, config.cookieSecure);
 
       const url = new URL(discovery.authorization_endpoint);
@@ -354,7 +354,7 @@ export function registerAadRoutes(app: Express): void {
       redirectError(res, 'invalid_state');
       return;
     }
-    const authRequest = consumeAadAuthRequest(state);
+    const authRequest = await consumeAadAuthRequest(state);
     if (!authRequest) {
       redirectError(res, 'invalid_state');
       return;
@@ -390,13 +390,13 @@ export function registerAadRoutes(app: Express): void {
       }
 
       const identity = readAadIdentity(claims);
-      const user = ensureUser(config, identity, role);
+      const user = await ensureUser(config, identity, role);
       if (!user) {
         redirectError(res, 'user_not_provisioned');
         return;
       }
 
-      const loginCode = createAadLoginCode({
+      const loginCode = await createAadLoginCode({
         ...user,
         aadOid: identity.oid,
         aadTid: identity.tid,
@@ -409,42 +409,46 @@ export function registerAadRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/auth/aad/exchange', (req, res) => {
+  app.post('/api/auth/aad/exchange', async (req, res, next) => {
     const config = getAadConfig();
     if (!config.enabled) {
       res.status(404).json({ error: 'AAD 登录未启用' });
       return;
     }
 
-    const payload = consumeAadLoginCode(readCookie(req, LOGIN_COOKIE));
-    clearLoginCookie(res, config.cookieSecure);
-    if (!payload) {
-      res.status(401).json({ error: '登录状态已失效，请重新登录' });
-      return;
-    }
+    try {
+      const payload = await consumeAadLoginCode(readCookie(req, LOGIN_COOKIE));
+      clearLoginCookie(res, config.cookieSecure);
+      if (!payload) {
+        res.status(401).json({ error: '登录状态已失效，请重新登录' });
+        return;
+      }
 
-    const user: SessionUser = {
-      id: payload.id,
-      username: payload.username,
-      name: payload.name,
-      role: payload.role,
-      authProvider: 'aad',
-      email: payload.email,
-    };
-    const session = createSession(user, {
-      idp: 'aad',
-      aadOid: payload.aadOid,
-      aadTid: payload.aadTid,
-    });
-    const { token, expiresIn } = issueToken(user, session.id);
-    addAudit({
-      action: 'login',
-      assetName: user.name,
-      assetType: 'relation',
-      detail: `Microsoft Entra ID 账号 ${user.email ?? user.username} 登录暴露面控制台`,
-      actor: user.name,
-    });
-    res.json({ token, expiresIn, user });
+      const user: SessionUser = {
+        id: payload.id,
+        username: payload.username,
+        name: payload.name,
+        role: payload.role,
+        authProvider: 'aad',
+        email: payload.email,
+      };
+      const session = await createSession(user, {
+        idp: 'aad',
+        aadOid: payload.aadOid,
+        aadTid: payload.aadTid,
+      });
+      const { token, expiresIn } = await issueToken(user, session.id);
+      await addAudit({
+        action: 'login',
+        assetName: user.name,
+        assetType: 'relation',
+        detail: `Microsoft Entra ID 账号 ${user.email ?? user.username} 登录暴露面控制台`,
+        actor: user.name,
+      });
+      res.json({ token, expiresIn, user });
+    } catch (error) {
+      next(error);
+    }
   });
 }
 

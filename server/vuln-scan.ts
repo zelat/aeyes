@@ -38,7 +38,7 @@ import { resolveAssetTarget, type NormalizedTarget } from './targets';
  * 再按 POC 模板（参考 nuclei 模板的 keywords / ports / protocols 匹配字段）
  * 对指纹逐条匹配，产出可复核的漏洞结果。
  *
- * 任务在服务端异步执行，状态与结果实时写入 SQLite（vuln_scan_tasks），
+ * 任务在服务端异步执行，状态与结果实时写入 PostgreSQL（vuln_scan_tasks），
  * 因此页面刷新、离开后返回、甚至服务重启后仍可查看历史记录。
  */
 
@@ -406,13 +406,13 @@ function emptySeverity(): VulnSeverityCounts {
  * 以每个资产最近一次“已完成”扫描为准（未被新任务覆盖的资产沿用历史结果），
  * 从而保证总览指标与最近一次扫描结果一致，同时避免重复扫描导致重复计数。
  */
-export function getVulnSummary(): VulnSummary {
-  const cloudByAsset = new Map(listAssets().map((asset) => [asset.id, asset.cloud]));
+export async function getVulnSummary(): Promise<VulnSummary> {
+  const cloudByAsset = new Map((await listAssets()).map((asset) => [asset.id, asset.cloud]));
   const current = new Map<string, VulnFinding[]>();
   const covered = new Set<string>();
   let updatedAt: string | undefined;
 
-  listVulnTaskDetails().forEach((task) => {
+  (await listVulnTaskDetails()).forEach((task) => {
     if (task.status !== 'completed' && task.status !== 'stopped') return;
     const findingsByAsset = new Map<string, VulnFinding[]>();
     task.results.forEach((finding) => {
@@ -606,9 +606,9 @@ async function scanTarget(
   return findings;
 }
 
-function persist(rt: RuntimeTask): void {
+async function persist(rt: RuntimeTask): Promise<void> {
   touchTask(rt);
-  updateVulnTask(rt.task);
+  await updateVulnTask(rt.task);
 }
 
 function touchTask(rt: RuntimeTask): void {
@@ -640,12 +640,11 @@ async function runTask(id: string): Promise<void> {
   rt.task.status = 'running';
   rt.task.startedAt = rt.task.startedAt ?? new Date().toISOString();
   rt.task.stats.currentTarget = undefined;
-  persist(rt);
+  await persist(rt);
 
   try {
-    const assets = rt.task.config.assetIds
-      .map((assetId) => getAsset(assetId))
-      .filter((asset): asset is Asset => Boolean(asset));
+    const assetList = await Promise.all(rt.task.config.assetIds.map((assetId) => getAsset(assetId)));
+    const assets = assetList.filter((asset): asset is Asset => Boolean(asset));
     const pocs = rt.task.config.pocIds
       .map((pocId) => VULN_POCS.find((poc) => poc.id === pocId))
       .filter((poc): poc is VulnPoc => Boolean(poc));
@@ -658,7 +657,7 @@ async function runTask(id: string): Promise<void> {
     rt.task.stats.totalAssets = total;
     rt.task.stats.filteredAssets = Math.max(rt.task.stats.filteredAssets ?? 0, filtered.length);
     rt.task.stats.pendingAssets = total;
-    persist(rt);
+    await persist(rt);
 
     if (total === 0) {
       rt.task.status = 'failed';
@@ -667,7 +666,7 @@ async function runTask(id: string): Promise<void> {
           ? '所选资产已不存在，无法执行扫描'
           : '所选资产均不符合扫描目标规范（仅支持完整域名或 IP:端口）';
       rt.task.finishedAt = new Date().toISOString();
-      persist(rt);
+      await persist(rt);
       return;
     }
 
@@ -723,7 +722,7 @@ async function runTask(id: string): Promise<void> {
           : [];
         touchTask(rt);
         try {
-          const changes = commitVulnScanStep(rt.task, updates);
+          const changes = await commitVulnScanStep(rt.task, updates);
           changes.forEach((change) => {
             console.log(
               `[vuln] ${change.assetName} 风险等级同步：${change.from} → ${change.to}（${rt.task.id}）`,
@@ -754,13 +753,13 @@ async function runTask(id: string): Promise<void> {
         rt.task.results.length > 0
           ? `扫描完成，共发现 ${rt.task.results.length} 个漏洞`
           : '扫描完成，未发现匹配漏洞';
-      persist(rt);
+      await persist(rt);
     }
   } catch (error) {
     rt.task.status = 'failed';
     rt.task.message = error instanceof Error ? error.message : '扫描执行失败';
     rt.task.finishedAt = new Date().toISOString();
-    persist(rt);
+    await persist(rt);
   } finally {
     rt.running = false;
     runtime.delete(id);
@@ -780,16 +779,18 @@ function snapshot(task: VulnTask): VulnTask {
   };
 }
 
-function parseRequest(input: VulnScanRequest): { assetIds: string[]; pocIds: string[]; threads: number; timeoutMs: number } {
+async function parseRequest(
+  input: VulnScanRequest,
+): Promise<{ assetIds: string[]; pocIds: string[]; threads: number; timeoutMs: number }> {
   const payload = input ?? ({} as VulnScanRequest);
   const assetIds = Array.from(
     new Set((Array.isArray(payload.assetIds) ? payload.assetIds : []).map((item) => String(item ?? '').trim()).filter(Boolean)),
   );
   if (assetIds.length === 0) throw new VulnScanError(400, '请至少选择一个资产');
 
-  assetIds.forEach((assetId) => {
-    if (!getAsset(assetId)) throw new VulnScanError(404, `资产不存在：${assetId}`);
-  });
+  for (const assetId of assetIds) {
+    if (!(await getAsset(assetId))) throw new VulnScanError(404, `资产不存在：${assetId}`);
+  }
 
   const pocIds = Array.from(
     new Set((Array.isArray(payload.pocIds) ? payload.pocIds : []).map((item) => String(item ?? '').trim()).filter(Boolean)),
@@ -805,11 +806,10 @@ function parseRequest(input: VulnScanRequest): { assetIds: string[]; pocIds: str
   };
 }
 
-export function createVulnTask(input: VulnScanRequest, operator?: string): VulnTask {
-  const { assetIds, pocIds, threads, timeoutMs } = parseRequest(input);
-  const assets = assetIds
-    .map((assetId) => getAsset(assetId))
-    .filter((asset): asset is Asset => Boolean(asset));
+export async function createVulnTask(input: VulnScanRequest, operator?: string): Promise<VulnTask> {
+  const { assetIds, pocIds, threads, timeoutMs } = await parseRequest(input);
+  const assetList = await Promise.all(assetIds.map((assetId) => getAsset(assetId)));
+  const assets = assetList.filter((asset): asset is Asset => Boolean(asset));
 
   // 创建任务前先完成目标格式校验与清洗，仅保留完整域名或 IP:端口
   const { targets, filtered } = buildTargets(assets);
@@ -851,45 +851,45 @@ export function createVulnTask(input: VulnScanRequest, operator?: string): VulnT
     updatedAt: now,
   };
 
-  insertVulnTask(task);
+  await insertVulnTask(task);
   runtime.set(task.id, { task, paused: false, stopped: false, running: false });
   void runTask(task.id);
   return snapshot(task);
 }
 
-export function listVulnTaskSummaries(limit = 30): VulnTaskSummary[] {
+export async function listVulnTaskSummaries(limit = 30): Promise<VulnTaskSummary[]> {
   return listVulnTasks(limit);
 }
 
-export function getVulnTaskDetail(id: string): VulnTask {
+export async function getVulnTaskDetail(id: string): Promise<VulnTask> {
   const rt = runtime.get(id);
-  const task = rt?.task ?? getVulnTask(id);
+  const task = rt?.task ?? (await getVulnTask(id));
   if (!task) throw new VulnScanError(404, '扫描任务不存在');
   return snapshot(task);
 }
 
-export function pauseVulnTask(id: string): VulnTask {
+export async function pauseVulnTask(id: string): Promise<VulnTask> {
   const rt = runtime.get(id);
   if (!rt) throw new VulnScanError(409, '任务已结束，无法暂停');
   rt.paused = true;
   rt.task.status = 'paused';
   rt.task.message = '任务已暂停，等待恢复';
-  persist(rt);
+  await persist(rt);
   return snapshot(rt.task);
 }
 
-export function resumeVulnTask(id: string): VulnTask {
+export async function resumeVulnTask(id: string): Promise<VulnTask> {
   const rt = runtime.get(id);
   if (!rt) throw new VulnScanError(409, '任务已结束，无法继续');
   if (rt.stopped) throw new VulnScanError(409, '任务已终止，无法继续');
   rt.paused = false;
   rt.task.status = 'running';
   rt.task.message = undefined;
-  persist(rt);
+  await persist(rt);
   return snapshot(rt.task);
 }
 
-export function stopVulnTask(id: string): VulnTask {
+export async function stopVulnTask(id: string): Promise<VulnTask> {
   const rt = runtime.get(id);
   if (!rt) throw new VulnScanError(409, '任务已结束，无需终止');
   rt.stopped = true;
@@ -898,17 +898,17 @@ export function stopVulnTask(id: string): VulnTask {
   rt.task.message = '任务已被用户终止';
   rt.task.stats.currentTarget = undefined;
   rt.task.finishedAt = new Date().toISOString();
-  persist(rt);
+  await persist(rt);
   return snapshot(rt.task);
 }
 
 /** 删除历史扫描任务；运行中的任务需先终止，避免删除后仍继续写入结果 */
-export function deleteVulnTask(id: string): void {
+export async function deleteVulnTask(id: string): Promise<void> {
   const rt = runtime.get(id);
   if (rt && (rt.task.status === 'pending' || rt.task.status === 'running' || rt.task.status === 'paused')) {
     throw new VulnScanError(409, '任务仍在执行，请先终止后再删除');
   }
-  if (!removeVulnTask(id)) throw new VulnScanError(404, '任务不存在');
+  if (!(await removeVulnTask(id))) throw new VulnScanError(404, '任务不存在');
   if (rt) {
     rt.stopped = true;
     runtime.delete(id);
@@ -916,7 +916,7 @@ export function deleteVulnTask(id: string): void {
 }
 
 /** 服务启动时把上次未完成的任务标记为中断，避免历史记录长期停留在运行中 */
-export function recoverVulnTasks(): void {
-  const count = markInterruptedVulnTasks();
+export async function recoverVulnTasks(): Promise<void> {
+  const count = await markInterruptedVulnTasks();
   if (count > 0) console.log(`[vuln] 已将 ${count} 个未完成漏洞扫描任务标记为中断`);
 }

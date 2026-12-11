@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
-const tempDir = mkdtempSync(join(tmpdir(), 'aeyes-aad-test-'));
-process.env.DB_FILE = join(tempDir, 'exposure.db');
+process.env.PGHOST ??= '127.0.0.1';
+process.env.PGPORT ??= '5432';
+process.env.PGUSER ??= 'aeyes';
+process.env.PGPASSWORD ??= 'aeyes';
+process.env.PGDATABASE = process.env.TEST_PGDATABASE ?? 'aeyes_test_aad';
 process.env.JWT_SECRET = 'aad-integration-test-secret';
 process.env.AAD_ENABLED = 'true';
 process.env.AAD_TENANT_ID = 'test-tenant';
@@ -202,11 +202,37 @@ function callbackError(res: FetchResponse): string {
   return new URLSearchParams(hash.slice(queryIndex + 1)).get('aad_error') ?? '';
 }
 
+/** 测试前确保独立测试库存在，避免与 MCP 集成测试共用同一库互相污染 */
+async function ensureTestDatabase(): Promise<void> {
+  const { Client } = await import('pg');
+  const database = process.env.PGDATABASE as string;
+  const client = new Client({
+    host: process.env.PGHOST,
+    port: Number(process.env.PGPORT),
+    user: process.env.PGUSER,
+    password: process.env.PGPASSWORD,
+    database: 'postgres',
+  });
+  await client.connect();
+  try {
+    const exists = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [database]);
+    if ((exists.rowCount ?? 0) === 0) {
+      await client.query(`CREATE DATABASE "${database.replace(/"/g, '""')}"`);
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 test.before(async () => {
+  await ensureTestDatabase();
   provider = await startProvider();
   process.env.AAD_AUTHORITY = provider.issuer;
   process.env.AAD_REDIRECT_URI = '';
   process.env.AAD_UI_BASE_URL = '';
+
+  const { initDb } = await import('./db');
+  await initDb();
 
   const express = (await import('express')).default;
   const { registerAadRoutes } = await import('./aad');
@@ -218,7 +244,7 @@ test.before(async () => {
   app.get('/api/auth/me', (req, res) => res.json({ user: req.user }));
   app.post('/api/auth/logout', async (req, res) => {
     const { revokeSession } = await import('./sessions');
-    if (req.sessionId) revokeSession(req.sessionId);
+    if (req.sessionId) await revokeSession(req.sessionId);
     res.json({ ok: true });
   });
 
@@ -232,9 +258,8 @@ test.before(async () => {
 test.after(async () => {
   if (appServer) await close(appServer);
   if (provider) await close(provider.server);
-  const { db } = await import('./db');
-  db.close();
-  rmSync(tempDir, { recursive: true, force: true });
+  const { closeDb } = await import('./db');
+  await closeDb();
 });
 
 test('AAD 正常登录：回调校验、会话创建、单点登出', async () => {
