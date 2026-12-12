@@ -30,16 +30,16 @@ export interface CatalogTool {
 }
 
 const assetType = z
-  .enum(['web', 'root-domain', 'sub-domain', 'ip', 'port', 'host', 'bastion', 'firewall', 'waf'])
-  .describe('资产类型：web / root-domain / sub-domain / ip / port / host / bastion / firewall / waf');
+  .enum(['root-domain', 'sub-domain', 'ip', 'port', 'host', 'bastion', 'firewall', 'waf'])
+  .describe('资产类型：root-domain / sub-domain / ip / port / host / bastion / firewall / waf');
 const cloudProvider = z
   .enum(['huawei', 'azure-cn', 'tencent', 'aws-cn', 'unknown'])
   .describe('云厂商：huawei / azure-cn / tencent / aws-cn / unknown');
 const riskLevel = z.enum(['critical', 'high', 'medium', 'low']).describe('风险等级');
 const assetStatus = z.enum(['online', 'offline', 'unknown']).describe('运行状态');
 const relationType = z
-  .enum(['serves', 'resolves', 'binds', 'opens', 'protects', 'manages'])
-  .describe('关系类型：serves / resolves / binds / opens / protects / manages');
+  .enum(['resolves', 'binds', 'protects', 'manages'])
+  .describe('关系类型：resolves / binds / protects / manages');
 const idParam = z.string().min(1).describe('资源 ID');
 
 const assetFields = {
@@ -153,7 +153,7 @@ export const TOOL_CATALOG: CatalogTool[] = [
   {
     name: 'list_relations',
     title: '查询关联关系',
-    description: '返回资产之间的全部关联关系（serves / resolves / binds / opens / protects / manages）。',
+    description: '返回资产之间的全部关联关系（resolves / binds / protects / manages）。',
     method: 'GET',
     path: '/api/relations',
     scopes: ['read'],
@@ -163,7 +163,8 @@ export const TOOL_CATALOG: CatalogTool[] = [
   {
     name: 'create_relation',
     title: '新增关联关系',
-    description: '为两个已存在的资产建立关联关系；重复关系会返回 409。',
+    description:
+      '为两个已存在的资产建立关联关系；重复关系会返回 409。端口资产只允许与 IP 建立 binds 关联（sourceId 为 IP，targetId 为端口）。',
     method: 'POST',
     path: '/api/relations',
     scopes: ['write'],

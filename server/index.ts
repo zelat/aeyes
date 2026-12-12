@@ -5,7 +5,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CLOUD_ACCOUNTS } from '../src/data/seed';
-import type { AuditAction, AuditEntry, RelationType, ScanReport } from '../src/types';
+import type { Asset, AuditAction, AuditEntry, RelationType, ScanReport } from '../src/types';
 import {
   addAudit,
   getAsset,
@@ -105,7 +105,6 @@ function asyncRoute(
 }
 
 const ASSET_TYPES = [
-  'web',
   'root-domain',
   'sub-domain',
   'ip',
@@ -118,7 +117,7 @@ const ASSET_TYPES = [
 const CLOUDS = ['huawei', 'azure-cn', 'tencent', 'aws-cn', 'unknown'];
 const RISKS = ['critical', 'high', 'medium', 'low'];
 const STATUSES = ['online', 'offline', 'unknown'];
-const RELATION_TYPES = ['serves', 'resolves', 'binds', 'opens', 'protects', 'manages'];
+const RELATION_TYPES = ['resolves', 'binds', 'protects', 'manages'];
 
 function parseDraft(body: unknown, fallbackRisk?: AssetInput['risk']): AssetInput {
   const input = (body ?? {}) as Record<string, unknown>;
@@ -182,6 +181,13 @@ async function assertPortIpBound(draft: AssetInput): Promise<void> {
 function parseRelationType(value: unknown): RelationType {
   if (!RELATION_TYPES.includes(String(value))) throw new HttpError(400, '关系类型不合法');
   return value as RelationType;
+}
+
+/** 端口仅允许与 IP 建立直接关联：ip --binds--> port */
+function assertPortRelationAllowed(source: Asset, target: Asset, type: RelationType): void {
+  if (source.type !== 'port' && target.type !== 'port') return;
+  if (type === 'binds' && source.type === 'ip' && target.type === 'port') return;
+  throw new HttpError(400, '端口只能与 IP 资产建立 binds 关联，不允许与其他设备直接关联');
 }
 
 async function audit(
@@ -353,6 +359,7 @@ app.post(
     const source = await getAsset(sourceId);
     const target = await getAsset(targetId);
     if (!source || !target) throw new HttpError(404, '关联资产不存在');
+    assertPortRelationAllowed(source, target, type);
 
     const duplicated = (await listRelations()).some(
       (item) => item.sourceId === sourceId && item.targetId === targetId && item.type === type,

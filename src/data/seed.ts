@@ -352,21 +352,6 @@ function createAssets(): Asset[] {
       lastSeen: at(hours(2)),
     },
     {
-      id: 'asset-web-www',
-      name: 'www-service',
-      type: 'web',
-      cloud: 'huawei',
-      region: CLOUD_REGIONS.huawei[0],
-      risk: 'high',
-      status: 'online',
-      owner: '王强',
-      tags: ['生产', '对外服务'],
-      attributes: {},
-      createdAt: at(days(170)),
-      updatedAt: at(days(2)),
-      lastSeen: at(minutes(6)),
-    },
-    {
       id: 'asset-ip-azure',
       name: '40.73.10.22',
       type: 'ip',
@@ -472,8 +457,6 @@ function createAssets(): Asset[] {
 
 function createRelations(): Relation[] {
   return [
-    { id: 'rel-serves-www', sourceId: 'asset-web-www', targetId: 'asset-sub-www', type: 'serves', note: '生产 Web 服务入口' },
-    { id: 'rel-serves-api', sourceId: 'asset-web-www', targetId: 'asset-sub-api', type: 'serves', note: 'API 网关对外服务' },
     { id: 'rel-resolve-root', sourceId: 'asset-root-example', targetId: 'asset-ip-34', type: 'resolves', note: 'A 记录' },
     { id: 'rel-resolve-www', sourceId: 'asset-sub-www', targetId: 'asset-ip-34', type: 'resolves', note: 'CNAME → CDN → 源站' },
     { id: 'rel-resolve-api', sourceId: 'asset-sub-api', targetId: 'asset-ip-35', type: 'resolves', note: 'A 记录' },
@@ -485,12 +468,8 @@ function createRelations(): Relation[] {
     { id: 'rel-bind-ip34-8443', sourceId: 'asset-ip-34', targetId: 'asset-port-8443', type: 'binds', note: '影子端口' },
     { id: 'rel-bind-azure', sourceId: 'asset-ip-azure', targetId: 'asset-host-azure', type: 'binds', note: 'Azure 公网 IP' },
     { id: 'rel-bind-tencent', sourceId: 'asset-ip-tencent', targetId: 'asset-host-tencent', type: 'binds', note: '腾讯云 EIP' },
-    { id: 'rel-open-443', sourceId: 'asset-host-web', targetId: 'asset-port-443', type: 'opens', note: 'nginx 监听' },
-    { id: 'rel-open-8443', sourceId: 'asset-host-web', targetId: 'asset-port-8443', type: 'opens', note: 'Tomcat 监听' },
-    { id: 'rel-open-22', sourceId: 'asset-host-api', targetId: 'asset-port-22', type: 'opens', note: 'OpenSSH 监听' },
-    { id: 'rel-protect-waf', sourceId: 'asset-waf', targetId: 'asset-web-www', type: 'protects', note: 'WAF 防护 Web 服务' },
+    { id: 'rel-protect-waf', sourceId: 'asset-waf', targetId: 'asset-host-web', type: 'protects', note: 'WAF 防护 Web 主机' },
     { id: 'rel-protect-fw-host', sourceId: 'asset-firewall', targetId: 'asset-host-web', type: 'protects', note: '边界防火墙策略' },
-    { id: 'rel-protect-fw-port', sourceId: 'asset-firewall', targetId: 'asset-port-443', type: 'protects', note: 'HTTPS 放行策略' },
     { id: 'rel-manage-web', sourceId: 'asset-bastion', targetId: 'asset-host-web', type: 'manages', note: '堡垒机纳管' },
     { id: 'rel-manage-api', sourceId: 'asset-bastion', targetId: 'asset-host-api', type: 'manages', note: '堡垒机纳管' },
   ];

@@ -219,7 +219,7 @@ test('MCP 服务：工具发现、权限控制与接口调用', { timeout: 12000
         () =>
           client.callTool({
             name: 'create_asset',
-            arguments: { name: 'x', type: 'web', cloud: 'unknown', status: 'online' },
+            arguments: { name: 'x', type: 'sub-domain', cloud: 'unknown', status: 'online' },
           }),
         /not found|not registered|未知|不存在|Invalid/i,
       );
@@ -245,7 +245,7 @@ test('MCP 服务：工具发现、权限控制与接口调用', { timeout: 12000
         name: 'create_asset',
         arguments: {
           name: 'mcp-e2e.example.com',
-          type: 'web',
+          type: 'sub-domain',
           cloud: 'unknown',
           status: 'online',
           risk: 'low',

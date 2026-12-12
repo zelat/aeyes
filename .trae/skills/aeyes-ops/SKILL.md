@@ -62,13 +62,13 @@ Key 的 scope 决定可见工具，未授权工具不会出现在 `tools/list`�
 
 ### 新增 / 更新资产
 
-- `create_asset` 必填 `name`、`type`、`cloud`、`status`；`type` 取 `web|root-domain|sub-domain|ip|port|host|bastion|firewall|waf`，`cloud` 取 `huawei|azure-cn|tencent|aws-cn|unknown`，`status` 取 `online|offline|unknown`，`risk` 取 `critical|high|medium|low`。
+- `create_asset` 必填 `name`、`type`、`cloud`、`status`；`type` 取 `root-domain|sub-domain|ip|port|host|bastion|firewall|waf`，`cloud` 取 `huawei|azure-cn|tencent|aws-cn|unknown`，`status` 取 `online|offline|unknown`，`risk` 取 `critical|high|medium|low`。
 - **端口资产必须先有对应 IP 资产**：`type=port` 时 `attributes.ip` 必填且该 IP 已录入，`attributes.number` 填端口号。
 - `update_asset` 是覆盖式更新，必须带齐 `id`、`name`、`type`、`cloud`、`status`、`risk`，先 `get_asset` 取当前值再改。
 
 ### 关系维护
 
-`create_relation` 的 `type` 取 `serves|resolves|binds|opens|protects|manages`，两端资产都必须已存在，重复关系返回 409。删除用 `delete_relation`。
+`create_relation` 的 `type` 取 `resolves|binds|protects|manages`，两端资产都必须已存在，重复关系返回 409。端口资产只能与 IP 建立 `binds` 关联（源为 IP、目标为端口），其他组合一律拒绝。删除用 `delete_relation`。
 
 ### FOFA 扫描
 

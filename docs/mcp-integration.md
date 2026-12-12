@@ -322,7 +322,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8790/mcp" -Method Post -Headers $header
     "name": "create_asset",
     "arguments": {
       "name": "ai-created.example.com",
-      "type": "web",
+      "type": "sub-domain",
       "cloud": "unknown",
       "status": "online",
       "risk": "low",

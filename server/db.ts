@@ -233,6 +233,25 @@ export async function initDb(): Promise<void> {
     END
     WHERE type = 'domain'
   `);
+
+  // 历史数据清理：下线「服务」（web）资产类型及其关联关系
+  await pool.query(`DELETE FROM relations WHERE type IN ('serves', 'opens')`);
+  await pool.query(`
+    DELETE FROM relations
+    WHERE source_id IN (SELECT id FROM assets WHERE type = 'web')
+       OR target_id IN (SELECT id FROM assets WHERE type = 'web')
+  `);
+  await pool.query(`DELETE FROM assets WHERE type = 'web'`);
+
+  // 历史数据清理：端口只保留与 IP 的 binds 关联
+  await pool.query(`
+    DELETE FROM relations r
+    USING assets s, assets t
+    WHERE r.source_id = s.id
+      AND r.target_id = t.id
+      AND (s.type = 'port' OR t.type = 'port')
+      AND NOT (r.type = 'binds' AND s.type = 'ip' AND t.type = 'port')
+  `);
 }
 
 export async function closeDb(): Promise<void> {

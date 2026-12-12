@@ -36,7 +36,7 @@ function draftFromAsset(asset?: Asset, defaultType?: AssetType): AssetDraft {
   }
   return {
     name: '',
-    type: defaultType ?? 'web',
+    type: defaultType ?? 'root-domain',
     cloud: 'huawei',
     region: CLOUD_REGIONS.huawei[0],
     risk: 'medium',

@@ -1,7 +1,6 @@
 export type CloudProvider = 'huawei' | 'azure-cn' | 'tencent' | 'aws-cn' | 'unknown';
 
 export type AssetType =
-  | 'web'
   | 'root-domain'
   | 'sub-domain'
   | 'ip'
@@ -15,7 +14,7 @@ export type RiskLevel = 'critical' | 'high' | 'medium' | 'low';
 
 export type AssetStatus = 'online' | 'offline' | 'unknown';
 
-export type RelationType = 'serves' | 'resolves' | 'binds' | 'opens' | 'protects' | 'manages';
+export type RelationType = 'resolves' | 'binds' | 'protects' | 'manages';
 
 export interface Asset {
   id: string;

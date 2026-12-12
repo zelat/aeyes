@@ -247,8 +247,7 @@ export function DataCenterScene({ assets, relations, matched, onPick }: DataCent
       const isDomain = asset.type === 'root-domain' || asset.type === 'sub-domain';
 
       let geometry: THREE.BufferGeometry;
-      if (asset.type === 'web') geometry = new THREE.BoxGeometry(0.8, 0.8, 0.8);
-      else if (isDomain) geometry = new THREE.OctahedronGeometry(0.55);
+      if (isDomain) geometry = new THREE.OctahedronGeometry(0.55);
       else if (asset.type === 'ip') geometry = new THREE.SphereGeometry(0.42, 20, 16);
       else geometry = new THREE.TorusGeometry(0.32, 0.075, 12, 28);
 
@@ -353,7 +352,6 @@ export function DataCenterScene({ assets, relations, matched, onPick }: DataCent
 
       const hosts = zoneAssets.filter((asset) => asset.type === 'host');
       const ports = zoneAssets.filter((asset) => asset.type === 'port');
-      const webs = zoneAssets.filter((asset) => asset.type === 'web');
       const domains = zoneAssets.filter(
         (asset) => asset.type === 'root-domain' || asset.type === 'sub-domain',
       );
@@ -423,8 +421,7 @@ export function DataCenterScene({ assets, relations, matched, onPick }: DataCent
       });
 
       const layers = [
-        { list: webs, y: 7.0, radius: Math.min(zoneW / 2 - 1.0, 4.4) },
-        { list: domains, y: 5.7, radius: Math.min(zoneW / 2 - 1.4, 3.4) },
+        { list: domains, y: 7.0, radius: Math.min(zoneW / 2 - 1.4, 3.4) },
         { list: ips, y: 4.4, radius: Math.min(zoneW / 2 - 1.9, 2.6) },
       ];
       layers.forEach(({ list, y, radius }) => {

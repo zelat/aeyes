@@ -34,11 +34,11 @@
 
 枚举：
 
-- `type`：`web` `root-domain` `sub-domain` `ip` `port` `host` `bastion` `firewall` `waf`
+- `type`：`root-domain` `sub-domain` `ip` `port` `host` `bastion` `firewall` `waf`
 - `cloud`：`huawei` `azure-cn` `tencent` `aws-cn` `unknown`
 - `status`：`online` `offline` `unknown`
 - `risk`：`critical` `high` `medium` `low`
-- 关系 `type`：`serves` `resolves` `binds` `opens` `protects` `manages`
+- 关系 `type`：`resolves` `binds` `protects` `manages`（端口仅允许 `IP --binds--> 端口`）
 
 ## 扫描与漏洞（scope: scan，7 个）
 

@@ -5,7 +5,6 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Cloud,
-  Globe2,
   Link2,
   Network,
   Radio,
@@ -18,14 +17,12 @@ import {
 } from 'lucide-react';
 import type { AssetStatus, AssetType, CloudProvider, RiskLevel } from '../types';
 import { CLOUDS, RISK_META, STATUS_META, TYPE_META } from '../constants';
-import tencentWeb from '../assets/cloud/tencent/web.svg';
 import tencentDomain from '../assets/cloud/tencent/domain.svg';
 import tencentIp from '../assets/cloud/tencent/ip.svg';
 import tencentPort from '../assets/cloud/tencent/port.svg';
 import tencentHost from '../assets/cloud/tencent/host.svg';
 import tencentBastion from '../assets/cloud/tencent/bastion.svg';
 import tencentFirewall from '../assets/cloud/tencent/firewall.svg';
-import azureWeb from '../assets/cloud/azure/web.svg';
 import azureDomain from '../assets/cloud/azure/domain.svg';
 import azureIp from '../assets/cloud/azure/ip.svg';
 import azurePort from '../assets/cloud/azure/port.svg';
@@ -34,7 +31,6 @@ import azureBastion from '../assets/cloud/azure/bastion.svg';
 import azureFirewall from '../assets/cloud/azure/firewall.svg';
 
 const TYPE_ICON: Record<AssetType, LucideIcon> = {
-  web: Globe2,
   'root-domain': Link2,
   'sub-domain': Link2,
   ip: Network,
@@ -48,7 +44,6 @@ const TYPE_ICON: Record<AssetType, LucideIcon> = {
 // 腾讯云 / Azure 中国云使用官方产品 SVG 图标，其余云厂商沿用通用图标
 const CLOUD_TYPE_ICONS: Partial<Record<CloudProvider, Record<AssetType, string>>> = {
   tencent: {
-    web: tencentWeb,
     'root-domain': tencentDomain,
     'sub-domain': tencentDomain,
     ip: tencentIp,
@@ -59,7 +54,6 @@ const CLOUD_TYPE_ICONS: Partial<Record<CloudProvider, Record<AssetType, string>>
     waf: tencentFirewall,
   },
   'azure-cn': {
-    web: azureWeb,
     'root-domain': azureDomain,
     'sub-domain': azureDomain,
     ip: azureIp,

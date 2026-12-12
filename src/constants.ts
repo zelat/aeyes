@@ -19,7 +19,6 @@ export const CLOUD_REGIONS: Record<CloudProvider, string[]> = {
 };
 
 export const TYPE_META: Record<AssetType, { label: string; color: string; description: string }> = {
-  web: { label: '服务', color: '#60a5fa', description: '对外提供的业务服务' },
   'root-domain': { label: '主域名', color: '#a78bfa', description: '对外注册的主域名（Apex Domain）' },
   'sub-domain': { label: '子域名', color: '#818cf8', description: '隶属于主域名下的业务子域名' },
   ip: { label: 'IP 地址', color: '#22d3ee', description: '公网或私网 IP，承载云主机与端口' },
@@ -31,7 +30,6 @@ export const TYPE_META: Record<AssetType, { label: string; color: string; descri
 };
 
 export const TYPE_LIST: AssetType[] = [
-  'web',
   'root-domain',
   'sub-domain',
   'ip',
@@ -61,14 +59,6 @@ export const RELATION_META: Record<
   RelationType,
   { label: string; verb: string; color: string; source: AssetType[]; target: AssetType[]; description: string }
 > = {
-  serves: {
-    label: '服务',
-    verb: '提供访问入口',
-    color: '#60a5fa',
-    source: ['web'],
-    target: ['root-domain', 'sub-domain'],
-    description: '服务通过主域名或子域名对外提供访问',
-  },
   resolves: {
     label: '解析到',
     verb: '解析到',
@@ -85,20 +75,12 @@ export const RELATION_META: Record<
     target: ['host', 'firewall', 'port'],
     description: '公网 / 私网 IP 绑定在云主机、防火墙设备或服务端口上',
   },
-  opens: {
-    label: '开放端口',
-    verb: '开放',
-    color: '#f472b6',
-    source: ['host'],
-    target: ['port'],
-    description: '云主机对外监听的服务端口',
-  },
   protects: {
     label: '防护',
     verb: '防护',
     color: '#fb7185',
     source: ['firewall', 'waf'],
-    target: ['host', 'port', 'web'],
+    target: ['host', 'ip'],
     description: '防火墙 / 应用防火墙策略覆盖的资产',
   },
   manages: {
@@ -111,11 +93,11 @@ export const RELATION_META: Record<
   },
 };
 
-export const RELATION_LIST: RelationType[] = ['serves', 'resolves', 'binds', 'opens', 'protects', 'manages'];
+export const RELATION_LIST: RelationType[] = ['resolves', 'binds', 'protects', 'manages'];
 
 /** 拓扑视图的列顺序：从左到右为流量入口 → 承载 → 防护/运维 */
 export const TOPOLOGY_COLUMNS: AssetType[][] = [
-  ['web', 'root-domain', 'sub-domain'],
+  ['root-domain', 'sub-domain'],
   ['ip'],
   ['port'],
   ['host'],
@@ -131,8 +113,6 @@ export interface FieldSpec {
 }
 
 export const ATTRIBUTE_SCHEMA: Record<AssetType, FieldSpec[]> = {
-  // 「服务」仅保留通用资产字段，不再包含 Web 专属录入项
-  web: [],
   'root-domain': [
     { key: 'recordType', label: '解析记录', options: ['A', 'AAAA', 'CNAME', 'NS'] },
     { key: 'resolvedTarget', label: '解析目标', placeholder: '47.96.12.34' },
