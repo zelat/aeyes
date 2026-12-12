@@ -40,6 +40,10 @@ services:
       start_period: 20s
     security_opt:
       - no-new-privileges:true
+      # 旧内核（如 CentOS 7 / kernel 4.19）上 Docker 默认 seccomp 会拦截
+      # initdb 需要的系统调用，返回 EPERM（表现为 postmaster.pid 写入失败）。
+      # 仅对本容器关闭 seccomp 过滤，其余加固（非 root 用户、no-new-privileges）保留。
+      - seccomp:unconfined
     logging: *default-logging
 
   # 一次性修正数据卷属主，兼容旧版本以 root 创建的 aeyes-data 卷
