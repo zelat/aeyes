@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Cloud,
   Link2,
   Network,
   Radio,
@@ -102,7 +102,8 @@ export function RiskBadge({ risk }: { risk: RiskLevel }) {
   return (
     <span
       className="badge"
-      style={{ color: meta.color, background: `${meta.color}18`, borderColor: `${meta.color}38` }}
+      data-risk={risk}
+      style={{ color: `var(--risk-text, ${meta.color})`, background: `${meta.color}18`, borderColor: `${meta.color}38` }}
     >
       <i className="dot" />
       {meta.label}
@@ -121,6 +122,11 @@ export function CloudChip({ cloud }: { cloud: CloudProvider }) {
       {CLOUDS[cloud].name}
     </span>
   );
+}
+
+export function PageActions({ children }: { children?: ReactNode }) {
+  const context = useOutletContext<{ tools?: ReactNode } | null>();
+  return <div className="page-head-actions">{context?.tools}{children}</div>;
 }
 
 export function Panel({
@@ -260,7 +266,7 @@ export function ConfirmDialog({
             placeItems: 'center',
             background: 'rgba(239,68,68,.12)',
             border: '1px solid rgba(239,68,68,.28)',
-            color: '#fca5a5',
+            color: 'var(--danger-text, #fca5a5)',
             flexShrink: 0,
           }}
         >
@@ -306,10 +312,6 @@ export function CloudMark({ cloud, size = 30 }: { cloud: CloudProvider; size?: n
       {label}
     </span>
   );
-}
-
-export function CloudGlyph({ size = 13 }: { size?: number }) {
-  return <Cloud size={size} strokeWidth={1.8} />;
 }
 
 export type ToastTone = 'success' | 'danger';

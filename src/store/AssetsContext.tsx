@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Asset, AssetDraft, AuditEntry, CloudAccount, Relation, RelationType } from '../types';
-import { api, type SyncResult } from '../api/client';
+import type { BusinessApi, SyncResult } from '../api/client';
 
 interface AssetsContextValue {
+  api: BusinessApi;
   assets: Asset[];
   relations: Relation[];
   audit: AuditEntry[];
@@ -23,7 +24,7 @@ interface AssetsContextValue {
 
 const AssetsContext = createContext<AssetsContextValue | null>(null);
 
-export function AssetsProvider({ children }: { children: ReactNode }) {
+export function AssetsProvider({ children, api }: { children: ReactNode; api: BusinessApi }) {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [relations, setRelations] = useState<Relation[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -50,7 +51,7 @@ export function AssetsProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     void refresh();
@@ -58,28 +59,28 @@ export function AssetsProvider({ children }: { children: ReactNode }) {
 
   const reloadAudit = useCallback(() => {
     void api.listAudit().then(setAudit).catch(() => undefined);
-  }, []);
+  }, [api]);
 
   const createAsset = useCallback(async (draft: AssetDraft) => {
     const asset = await api.createAsset(draft);
     setAssets((prev) => [asset, ...prev]);
     reloadAudit();
     return asset;
-  }, [reloadAudit]);
+  }, [api, reloadAudit]);
 
   const updateAsset = useCallback(async (id: string, draft: AssetDraft) => {
     const asset = await api.updateAsset(id, draft);
     setAssets((prev) => prev.map((item) => (item.id === id ? asset : item)));
     reloadAudit();
     return asset;
-  }, [reloadAudit]);
+  }, [api, reloadAudit]);
 
   const deleteAsset = useCallback(async (id: string) => {
     await api.deleteAsset(id);
     setAssets((prev) => prev.filter((item) => item.id !== id));
     setRelations((prev) => prev.filter((item) => item.sourceId !== id && item.targetId !== id));
     reloadAudit();
-  }, [reloadAudit]);
+  }, [api, reloadAudit]);
 
   const createRelation = useCallback(
     async (sourceId: string, targetId: string, type: RelationType, note?: string) => {
@@ -87,21 +88,21 @@ export function AssetsProvider({ children }: { children: ReactNode }) {
       setRelations((prev) => [...prev, relation]);
       reloadAudit();
     },
-    [reloadAudit],
+    [api, reloadAudit],
   );
 
   const deleteRelation = useCallback(async (id: string) => {
     await api.deleteRelation(id);
     setRelations((prev) => prev.filter((item) => item.id !== id));
     reloadAudit();
-  }, [reloadAudit]);
+  }, [api, reloadAudit]);
 
   const syncClouds = useCallback(async () => {
     const result = await api.sync();
     const nextAccounts = await api.listAccounts();
     setAccounts(nextAccounts);
     return result;
-  }, []);
+  }, [api]);
 
   const resetData = useCallback(async () => {
     const state = await api.reset();
@@ -110,10 +111,11 @@ export function AssetsProvider({ children }: { children: ReactNode }) {
     setAudit(state.audit);
     const nextAccounts = await api.listAccounts();
     setAccounts(nextAccounts);
-  }, []);
+  }, [api]);
 
   const value = useMemo<AssetsContextValue>(
     () => ({
+      api,
       assets,
       relations,
       audit,
@@ -132,6 +134,7 @@ export function AssetsProvider({ children }: { children: ReactNode }) {
       relationsOf: (id: string) => relations.filter((item) => item.sourceId === id || item.targetId === id),
     }),
     [
+      api,
       assets,
       relations,
       audit,

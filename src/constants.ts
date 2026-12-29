@@ -95,16 +95,7 @@ export const RELATION_META: Record<
 
 export const RELATION_LIST: RelationType[] = ['resolves', 'binds', 'protects', 'manages'];
 
-/** 拓扑视图的列顺序：从左到右为流量入口 → 承载 → 防护/运维 */
-export const TOPOLOGY_COLUMNS: AssetType[][] = [
-  ['root-domain', 'sub-domain'],
-  ['ip'],
-  ['port'],
-  ['host'],
-  ['firewall', 'waf', 'bastion'],
-];
-
-export interface FieldSpec {
+interface FieldSpec {
   key: string;
   label: string;
   placeholder?: string;
@@ -189,7 +180,7 @@ export function relativeTime(iso: string): string {
 }
 
 /** 端口资产对应的 IP 与端口号；属性缺失时回退到 binds 关系绑定的 IP 资产 */
-export function portTarget(asset: Asset, assets: Asset[], relations: Relation[]): { ip: string; port: string } {
+function portTarget(asset: Asset, assets: Asset[], relations: Relation[]): { ip: string; port: string } {
   if (asset.type !== 'port') return { ip: '', port: '' };
   const port = String(asset.attributes.number ?? '').trim();
   let ip = String(asset.attributes.ip ?? '').trim();

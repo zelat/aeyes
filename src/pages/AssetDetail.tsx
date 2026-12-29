@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Link2, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useAssets } from '../store/AssetsContext';
 import { AssetForm } from '../components/AssetForm';
-import { CloudChip, ConfirmDialog, Modal, RiskBadge, StatusDot, Toast, TypeChip, TypeIcon, cloudTypeIconUrl, type ToastTone } from '../components/ui';
+import { CloudChip, ConfirmDialog, Modal, RiskBadge, StatusDot, Toast, TypeChip, TypeIcon, cloudTypeIconUrl, PageActions, type ToastTone } from '../components/ui';
 import {
   ATTRIBUTE_SCHEMA,
   RELATION_LIST,
@@ -140,7 +140,7 @@ export function AssetDetail() {
             {TYPE_META[asset.type].label} · {asset.id}
           </p>
         </div>
-        <div className="page-head-actions">
+        <PageActions>
           <button className="btn" onClick={() => setEditing(true)}>
             <Pencil size={13} /> 编辑
           </button>
@@ -158,7 +158,7 @@ export function AssetDetail() {
           >
             <Link2 size={13} /> 新增关系
           </button>
-        </div>
+        </PageActions>
       </div>
 
       <div className="detail-grid">
@@ -457,7 +457,7 @@ function EgoGraph({
       <circle cx={cx} cy={cy} r="38" fill="rgba(59,130,246,.12)" stroke="rgba(96,165,250,.45)" strokeWidth="1.2" />
       <circle cx={cx} cy={cy} r="46" fill="none" stroke="rgba(96,165,250,.16)" strokeWidth="1" strokeDasharray="3 4" />
       {currentIcon && <image href={currentIcon} x={cx - 7} y={cy - 31} width="14" height="14" />}
-      <text x={cx} y={cy - 2} textAnchor="middle" className="topo-node-label" style={{ fill: '#bfdbfe', fontSize: 11 }}>
+      <text x={cx} y={cy - 2} textAnchor="middle" className="topo-node-label" style={{ fill: 'var(--graph-center, #bfdbfe)', fontSize: 11 }}>
         {TYPE_META[current.type].label}
       </text>
       <text x={cx} y={cy + 12} textAnchor="middle" className="topo-node-sub">

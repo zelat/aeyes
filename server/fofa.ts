@@ -1,3 +1,4 @@
+import { getFofaCredentials } from './credentials';
 import type { ScanDimension, ScanFinding, ScanPayload, ScanResult } from '../src/types';
 
 /**
@@ -8,14 +9,12 @@ import type { ScanDimension, ScanFinding, ScanPayload, ScanResult } from '../src
  * 可通过 FOFA_BASE_URL 指向该服务（需兼容 email/key/qbase64/fields/page/size 参数与返回结构）。
  *
  * 环境变量：
- * - FOFA_EMAIL / FOFA_KEY：FOFA 账号凭证（必填）
+ * - FOFA_EMAIL / FOFA_KEY：未保存 DSH 凭证时使用的账号凭证
  * - FOFA_BASE_URL：检索接口地址，默认 https://fofa.info/api/v1/search/all
  * - FOFA_TIMEOUT_MS：单次上游请求超时，默认 15000
  * - FOFA_PAGE_SIZE：上游分页大小，默认 100（上限 10000）
  * - FOFA_MAX_RESULTS：单次扫描最多拉取条数，默认 300（上限 3000）
  */
-const FOFA_EMAIL = (process.env.FOFA_EMAIL ?? '').trim();
-const FOFA_KEY = (process.env.FOFA_KEY ?? '').trim();
 const FOFA_BASE_URL = (process.env.FOFA_BASE_URL ?? 'https://fofa.info/api/v1/search/all').trim();
 const FOFA_TIMEOUT_MS = clamp(Number(process.env.FOFA_TIMEOUT_MS ?? 15000), 3000, 120000);
 const FOFA_PAGE_SIZE = clamp(Number(process.env.FOFA_PAGE_SIZE ?? 100), 1, 10000);
@@ -102,9 +101,9 @@ function isValidIp(value: string): boolean {
   return value.includes(':') && /^[0-9a-fA-F:]+$/.test(value);
 }
 
-export function getFofaStatus() {
+export async function getFofaStatus() {
   return {
-    configured: Boolean(FOFA_EMAIL && FOFA_KEY),
+    configured: Boolean(await getFofaCredentials()),
     baseUrl: FOFA_BASE_URL,
     timeoutMs: FOFA_TIMEOUT_MS,
     maxResults: FOFA_MAX_RESULTS,
@@ -170,25 +169,25 @@ interface FofaResponse {
 function mapUpstreamError(message: string): FofaError {
   const text = message || 'FOFA 返回未知错误';
   if (/权限|认证|鉴权|key|email|未开通|unauthor/i.test(text)) {
-    return new FofaError(403, `FOFA 权限校验失败：${text}（请检查 FOFA_EMAIL / FOFA_KEY 及账号权限）`);
+    return new FofaError(403, 'FOFA 权限校验失败，请检查插件凭证和账号权限');
   }
   if (/频繁|too many|rate.?limit/i.test(text)) {
-    return new FofaRetryableError(429, `FOFA 请求过于频繁：${text}`, FOFA_RETRY_BASE_MS);
+    return new FofaRetryableError(429, 'FOFA 请求过于频繁', FOFA_RETRY_BASE_MS);
   }
   if (/余额|积分|次数|额度|quota|limit/i.test(text)) {
-    return new FofaError(429, `FOFA 查询额度不足：${text}`);
+    return new FofaError(429, 'FOFA 查询额度不足');
   }
   if (/超时|timeout/i.test(text)) {
-    return new FofaError(504, `FOFA 上游请求超时：${text}`);
+    return new FofaError(504, 'FOFA 上游请求超时');
   }
-  return new FofaError(400, `FOFA 检索失败：${text}`);
+  return new FofaError(400, 'FOFA 检索失败');
 }
 
 async function fetchPageOnce(url: URL): Promise<FofaResponse> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FOFA_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'error', signal: controller.signal, headers: { Accept: 'application/json' } });
     const text = await response.text();
     if (response.status === 429) {
       throw new FofaRetryableError(
@@ -227,7 +226,7 @@ async function fetchPageOnce(url: URL): Promise<FofaResponse> {
     }
     throw new FofaRetryableError(
       502,
-      `无法连接 FOFA 服务：${(error as Error)?.message ?? '网络异常'}`,
+      '无法连接 FOFA 服务',
       FOFA_RETRY_BASE_MS,
     );
   } finally {
@@ -290,10 +289,11 @@ export async function runFofaScan(body: unknown): Promise<ScanResult> {
   const payload = parsePayload(body);
   const query = buildFofaQuery(payload);
 
-  if (!FOFA_EMAIL || !FOFA_KEY) {
+  const credentials = await getFofaCredentials();
+  if (!credentials) {
     throw new FofaError(
       503,
-      '未配置 FOFA 凭证：请在服务端设置 FOFA_EMAIL 与 FOFA_KEY 环境变量后重启 API 服务',
+      '当前 DSH 环境未配置 FOFA 凭证',
     );
   }
 
@@ -305,8 +305,8 @@ export async function runFofaScan(body: unknown): Promise<ScanResult> {
   while (results.length < FOFA_MAX_RESULTS) {
     const size = Math.min(FOFA_PAGE_SIZE, FOFA_MAX_RESULTS - results.length);
     const url = new URL(FOFA_BASE_URL);
-    url.searchParams.set('email', FOFA_EMAIL);
-    url.searchParams.set('key', FOFA_KEY);
+    url.searchParams.set('email', credentials.email);
+    url.searchParams.set('key', credentials.key);
     url.searchParams.set('qbase64', qbase64);
     url.searchParams.set('fields', FIELDS.join(','));
     url.searchParams.set('page', String(page));

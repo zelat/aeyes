@@ -1,13 +1,10 @@
-node_modules/
-dist/
-/data/
+/node_modules/
+/dsh/lib/
+/dsh-plugin-aeyes-*.tgz
+*.tsbuildinfo
 *.log
 .env
 .env.local
-
-# 临时目录与构建缓存
-.tmp-open-asm/
-.tmp-open-asm.tar.gz
-.trae-html-share-packages/
-.screenshots/
-*.tsbuildinfo
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

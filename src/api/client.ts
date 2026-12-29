@@ -19,49 +19,7 @@ import type {
   VulnTaskSummary,
 } from '../types';
 
-const BASE = '/api';
-export const TOKEN_KEY = 'aeyes.token';
-
-export interface SessionUser {
-  id: string;
-  username: string;
-  name: string;
-  role: 'admin' | 'analyst';
-  authProvider?: 'local' | 'aad';
-  email?: string;
-}
-
-export interface AuthProviders {
-  local: boolean;
-  aad: {
-    enabled: boolean;
-    configured: boolean;
-    label: string;
-  };
-}
-
-export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const response = await fetch(`${BASE}${path}`, { ...init, headers });
-  if (response.status === 401 && path !== '/auth/login' && path !== '/auth/aad/exchange') {
-    clearToken();
-    window.dispatchEvent(new Event('auth:unauthorized'));
-  }
+export async function readResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     let message = `请求失败（HTTP ${response.status}）`;
     try {
@@ -84,20 +42,9 @@ export interface SyncResult {
   message: string;
 }
 
-export const api = {
-  login: (username: string, password: string) =>
-    request<{ token: string; expiresIn: number; user: SessionUser }>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
-  me: () => request<{ user: SessionUser }>('/auth/me'),
-  authProviders: () => request<AuthProviders>('/auth/providers'),
-  exchangeAadLogin: () =>
-    request<{ token: string; expiresIn: number; user: SessionUser }>('/auth/aad/exchange', {
-      method: 'POST',
-    }),
-  logout: () => request<{ ok: boolean; logoutUrl?: string }>('/auth/logout', { method: 'POST' }),
+export type BusinessApi = ReturnType<typeof createApi>;
 
+export const createApi = (request: <T>(path: string, init?: RequestInit) => Promise<T>) => ({
   listAssets: () => request<Asset[]>('/assets'),
   createAsset: (draft: AssetDraft) =>
     request<Asset>('/assets', { method: 'POST', body: JSON.stringify(draft) }),
@@ -151,4 +98,4 @@ export const api = {
   resumeVulnTask: (id: string) => request<VulnTask>(`/vuln/tasks/${id}/resume`, { method: 'POST' }),
   stopVulnTask: (id: string) => request<VulnTask>(`/vuln/tasks/${id}/stop`, { method: 'POST' }),
   deleteVulnTask: (id: string) => request<{ ok: boolean }>(`/vuln/tasks/${id}`, { method: 'DELETE' }),
-};
+});

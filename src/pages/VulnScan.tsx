@@ -15,9 +15,8 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import { api } from '../api/client';
 import { useAssets } from '../store/AssetsContext';
-import { ConfirmDialog, EmptyState, Panel, RiskBadge, Toast, TypeChip, type ToastTone } from '../components/ui';
+import { ConfirmDialog, EmptyState, Panel, RiskBadge, Toast, TypeChip, PageActions, type ToastTone } from '../components/ui';
 import { RISK_META, RISK_ORDER, TYPE_META, formatDateTime } from '../constants';
 import type {
   Asset,
@@ -63,7 +62,7 @@ function formatDuration(ms: number): string {
 }
 
 export function VulnScan() {
-  const { assets, refresh } = useAssets();
+  const { api, assets, refresh } = useAssets();
 
   const [catalog, setCatalog] = useState<VulnCatalog | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -127,7 +126,7 @@ export function VulnScan() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [api]);
 
   // 资产清单仅展示可扫描的四类资产，防火墙、云主机等不参与选择
   const scannableAssets = useMemo(
@@ -165,7 +164,7 @@ export function VulnScan() {
         .catch(() => undefined);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeTask?.id, activeTask?.status]);
+  }, [api, activeTask?.id, activeTask?.status]);
 
   useEffect(() => {
     if (!toast) return;
@@ -351,12 +350,12 @@ export function VulnScan() {
             基于 FofaMap 指纹能力对资产清单执行批量 POC / EXP 检测，任务异步运行，支持暂停、继续与终止，结果实时落库可追溯。
           </p>
         </div>
-        <div className="page-head-actions">
+        <PageActions>
           {catalog && (
-            <span className="pill mono">{catalog.fofaConfigured ? 'FofaMap 已授权' : 'FofaMap 未配置 · 台账指纹模式'}</span>
+            <span className="pill mono">{catalog.fofaConfigured ? 'FOFA 已配置' : 'FofaMap 未配置 · 台账指纹模式'}</span>
           )}
           <span className="pill mono">历史任务 {tasks.length}</span>
-        </div>
+        </PageActions>
       </div>
 
       {loadError && (
@@ -538,7 +537,7 @@ export function VulnScan() {
               <AlertTriangle size={14} />
               <div>
                 <strong>FofaMap 未配置凭证</strong>
-                <p>当前将基于资产台账中的产品、服务、端口指纹执行检测；配置 FOFA_EMAIL / FOFA_KEY 后可补充互联网服务指纹。</p>
+                <p>当前使用资产台账中的指纹。可在「插件 → dsh-plugin-aeyes」中管理 FOFA 凭证。</p>
               </div>
             </div>
           )}

@@ -195,6 +195,13 @@ export interface ScanRunSnapshot {
   report: ScanReport;
 }
 
+export interface FofaSettings {
+  email: string;
+  source: 'none' | 'dsh' | 'environment';
+  writable: boolean;
+  hasEnvironment: boolean;
+}
+
 export interface ScanStatus {
   configured: boolean;
   baseUrl: string;

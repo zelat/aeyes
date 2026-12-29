@@ -38,7 +38,7 @@ import { resolveAssetTarget, type NormalizedTarget } from './targets';
  * 再按 POC 模板（参考 nuclei 模板的 keywords / ports / protocols 匹配字段）
  * 对指纹逐条匹配，产出可复核的漏洞结果。
  *
- * 任务在服务端异步执行，状态与结果实时写入 PostgreSQL（vuln_scan_tasks），
+ * 任务在服务端异步执行，状态与结果实时写入 SQLite（vuln_scan_tasks），
  * 因此页面刷新、离开后返回、甚至服务重启后仍可查看历史记录。
  */
 
@@ -386,12 +386,12 @@ function buildGroups(): VulnPocGroup[] {
     .filter((group) => group.pocs.length > 0);
 }
 
-export function getVulnCatalog(): VulnCatalog {
+export async function getVulnCatalog(): Promise<VulnCatalog> {
   return {
     pocs: VULN_POCS,
     groups: buildGroups(),
     defaults: { threads: DEFAULT_THREADS, timeoutMs: DEFAULT_TIMEOUT_MS },
-    fofaConfigured: getFofaStatus().configured,
+    fofaConfigured: (await getFofaStatus()).configured,
   };
 }
 
@@ -507,7 +507,7 @@ function baseFingerprint(target: ScanTarget): Fingerprint {
 
 /** 调用 FofaMap 对接层补充服务指纹（失败时退回资产台账自带属性） */
 async function enrichFingerprint(fingerprint: Fingerprint, target: ScanTarget): Promise<void> {
-  if (!getFofaStatus().configured) return;
+  if (!(await getFofaStatus()).configured) return;
   const { normalized } = target;
   // 只把校验通过的标准化目标交给探测接口：域名按 host 检索，IP 携带对应端口
   const lookup =

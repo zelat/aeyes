@@ -5,7 +5,7 @@ import { useAssets } from '../store/AssetsContext';
 import { AssetTopology } from '../components/AssetTopology';
 import { AssetCascadeFilter, type AssetCascadeValue } from '../components/AssetCascadeFilter';
 import { DataCenterScene } from '../components/DataCenterScene';
-import { EmptyState, TypeIcon } from '../components/ui';
+import { EmptyState, TypeIcon, PageActions } from '../components/ui';
 import { CLOUDS, CLOUD_LIST, RISK_META } from '../constants';
 import type { CloudProvider } from '../types';
 
@@ -59,7 +59,12 @@ export function Topology() {
   }, [keyword, visibleAssets]);
 
   if (assets.length === 0) {
-    return <EmptyState title="暂无资产" description="先录入资产，再查看暴露面拓扑。" />;
+    return (
+      <>
+        <PageActions />
+        <EmptyState title="暂无资产" description="先录入资产，再查看暴露面拓扑。" />
+      </>
+    );
   }
 
   return (
@@ -73,7 +78,7 @@ export function Topology() {
               : '以三维数据中心视角查看防火墙、堡垒机、云主机、IP、域名与暴露端口的空间分布及连接关系。'}
           </p>
         </div>
-        <div className="page-head-actions">
+        <PageActions>
           <span className="pill mono">
             {visibleAssets.length} 资产 · {visibleRelations.length} 关系
           </span>
@@ -85,7 +90,7 @@ export function Topology() {
               <Boxes size={12} /> 三维场景
             </button>
           </div>
-        </div>
+        </PageActions>
       </div>
 
       <div className="panel" style={{ marginBottom: 0 }}>
@@ -165,7 +170,7 @@ export function Topology() {
         )}
       </div>
 
-      <div className="cloud-summary" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, marginTop: 14 }}>
+      <div className="cloud-summary">
         {CLOUD_LIST.map((item) => {
           const cloudAssets = visibleAssets.filter((asset) => asset.cloud === item);
           const exposed = cloudAssets.filter(
@@ -184,7 +189,7 @@ export function Topology() {
                 {cloudAssets.length}
               </div>
               <div className="stat-foot">
-                <TypeIcon type="port" size={10} /> {exposed} 个公网端口 · <span style={{ color: high ? '#fca5a5' : undefined }}>{high} 高危</span>
+                <TypeIcon type="port" size={10} /> {exposed} 个公网端口 · <span style={{ color: high ? 'var(--danger-text, #fca5a5)' : undefined }}>{high} 高危</span>
               </div>
             </div>
           );

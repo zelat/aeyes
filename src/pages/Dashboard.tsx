@@ -2,14 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Boxes, Bug, Plus, ShieldAlert, Radio, Waypoints, ArrowRight, Radar, Ghost } from 'lucide-react';
 import { useAssets } from '../store/AssetsContext';
-import { api } from '../api/client';
-import { CloudChip, Panel, RiskBadge, StatCard, TypeChip } from '../components/ui';
+import { CloudChip, Panel, RiskBadge, StatCard, TypeChip, PageActions } from '../components/ui';
 import { CloudAccountsSection } from './Accounts';
 import { CLOUD_LIST, RISK_META, RISK_ORDER, TYPE_LIST, relativeTime } from '../constants';
 import type { AssetType, VulnSummary } from '../types';
 
 export function Dashboard() {
-  const { assets, accounts } = useAssets();
+  const { api, assets, accounts } = useAssets();
   const navigate = useNavigate();
   const [vulnSummary, setVulnSummary] = useState<VulnSummary | null>(null);
   const lastSync = accounts.reduce<string | undefined>(
@@ -42,7 +41,7 @@ export function Dashboard() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, []);
+  }, [api]);
 
   const stats = useMemo(() => {
     const criticalHigh = assets.filter((item) => item.risk === 'critical' || item.risk === 'high').length;
@@ -71,14 +70,14 @@ export function Dashboard() {
           <h1>暴露面总览</h1>
           <p>统一纳管华为云、Azure 中国云、腾讯云、AWS 中国云的对外暴露资产与影子资产。</p>
         </div>
-        <div className="page-head-actions">
+        <PageActions>
           <button className="btn" onClick={() => navigate('/topology')}>
             <Waypoints size={13} /> 查看拓扑
           </button>
           <button className="btn btn-primary" onClick={() => navigate('/assets?new=1')}>
             <Plus size={13} /> 录入资产
           </button>
-        </div>
+        </PageActions>
       </div>
 
       <div className="hero-strip">
@@ -89,7 +88,7 @@ export function Dashboard() {
           <strong>最近一次同步 · {lastSync ? relativeTime(lastSync) : '尚未同步'}</strong>
           <p>
             4 个云账号已登记，累计识别 {stats.assets} 个资产、{stats.shadow} 个影子资产；当前有{' '}
-            <span style={{ color: '#fca5a5' }}>{stats.criticalHigh}</span> 个严重 / 高危暴露面待处置。
+            <span style={{ color: 'var(--danger-text, #fca5a5)' }}>{stats.criticalHigh}</span> 个严重 / 高危暴露面待处置。
           </p>
         </div>
         <div className="right">
@@ -125,7 +124,7 @@ export function Dashboard() {
         <StatCard
           label="影子资产"
           value={stats.shadow}
-          color="#f59e0b"
+          color="var(--warning-text, #f59e0b)"
           icon={<Ghost size={13} />}
           foot="资产扫描自动发现"
         />

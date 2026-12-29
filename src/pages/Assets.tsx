@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useAssets } from '../store/AssetsContext';
 import { AssetForm } from '../components/AssetForm';
-import { CloudChip, ConfirmDialog, EmptyState, RiskBadge, StatusDot, Toast, TypeChip, type ToastTone } from '../components/ui';
+import { CloudChip, ConfirmDialog, EmptyState, RiskBadge, StatusDot, Toast, TypeChip, PageActions, type ToastTone } from '../components/ui';
 import {
   CLOUDS,
   CLOUD_LIST,
@@ -119,15 +119,15 @@ export function Assets() {
           <h1>资产清单</h1>
           <p>覆盖服务、主域名、子域名、IP、端口、云主机、堡垒机、防火墙、应用防火墙 9 类实体，支持增删改查与关系维护。</p>
         </div>
-        <div className="page-head-actions">
+        <PageActions>
           <span className="pill mono">{filtered.length} / {assets.length} 条资产</span>
           <button className="btn btn-primary" onClick={openCreate}>
             <Plus size={13} /> 录入资产
           </button>
-        </div>
+        </PageActions>
       </div>
 
-      <div className="panel" style={{ marginBottom: 14 }}>
+      <div className="panel asset-list" style={{ marginBottom: 14 }}>
         <div className="toolbar">
           <div className="search-field">
             <Search size={13} />
@@ -179,7 +179,7 @@ export function Assets() {
           )}
         </div>
 
-        <div className="tabs" style={{ margin: 12, border: '1px solid var(--surface-border)' }}>
+        <div className="tabs">
           <button className={`tab ${type === 'all' ? 'active' : ''}`} onClick={() => setType('all')}>
             全部 <span className="count">{baseFiltered.length}</span>
           </button>
@@ -229,7 +229,7 @@ export function Assets() {
                   </td>
                   <td>
                     {item.tags.includes('影子资产') ? (
-                      <span className="tag" style={{ color: '#f59e0b' }}>
+                      <span className="tag" style={{ color: 'var(--warning-text, #f59e0b)' }}>
                         影子资产
                       </span>
                     ) : (
@@ -315,7 +315,7 @@ export function Assets() {
           message={
             <>
               确定要删除 <strong style={{ color: 'var(--fg-primary)' }}>{deleting.name}</strong> 吗？
-              该资产关联的 <strong style={{ color: '#fca5a5' }}>{relationCount(deleting.id)}</strong> 条关系也会一并移除，
+              该资产关联的 <strong style={{ color: 'var(--danger-text, #fca5a5)' }}>{relationCount(deleting.id)}</strong> 条关系也会一并移除，
               此操作不可撤销。
             </>
           }

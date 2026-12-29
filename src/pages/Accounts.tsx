@@ -6,14 +6,7 @@ import { CloudMark, Panel, Toast, type ToastTone } from '../components/ui';
 import { CLOUDS, RISK_META, TYPE_LIST, TYPE_META, formatDateTime } from '../constants';
 import type { VulnSummary } from '../types';
 
-/** 云账号完整内容区块：云账号卡片、分布表格、接入说明与同步操作，供云账号页与总览页复用 */
-export function CloudAccountsSection({
-  showTitle = true,
-  vulnSummary,
-}: {
-  showTitle?: boolean;
-  vulnSummary?: VulnSummary | null;
-}) {
+export function CloudAccountsSection({ vulnSummary }: { vulnSummary?: VulnSummary | null }) {
   const { assets, relations, accounts, syncClouds } = useAssets();
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
@@ -63,12 +56,10 @@ export function CloudAccountsSection({
   return (
     <>
       <div className="hstack" style={{ marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-        {showTitle && (
-          <div className="section-title" style={{ margin: 0 }}>
-            云账号{' '}
-            <span className="subtle">已登记 4 个中国区云账号，尚未接入云 API</span>
-          </div>
-        )}
+        <div className="section-title" style={{ margin: 0 }}>
+          云账号{' '}
+          <span className="subtle">已登记 4 个中国区云账号，尚未接入云 API</span>
+        </div>
         <div style={{ flex: 1 }} />
         {lastSync && <span className="pill mono">最近同步 {formatDateTime(lastSync)}</span>}
         <button className="btn btn-primary" onClick={() => void doSync()} disabled={syncing}>
@@ -77,14 +68,7 @@ export function CloudAccountsSection({
         </button>
       </div>
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(276px, 1fr))',
-          gap: 14,
-          marginBottom: 16,
-        }}
-      >
+      <div className="cloud-grid">
         {rows.map(({ account, cloudAssets, exposed, shadow, cloudRelations, severity }) => {
           // 当前系统登记的均为公有云账号；非公有云保持原有展示
           const isPublic = account.id !== 'unknown';

@@ -12,9 +12,8 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from '../api/client';
 import { useAssets } from '../store/AssetsContext';
-import { EmptyState, Panel, Toast, type ToastTone } from '../components/ui';
+import { EmptyState, Panel, Toast, PageActions, type ToastTone } from '../components/ui';
 import { RISK_META, TYPE_META, formatDateTime } from '../constants';
 import type {
   Asset,
@@ -51,7 +50,7 @@ function isValidIp(value: string): boolean {
 }
 
 export function Scan() {
-  const { assets, refresh } = useAssets();
+  const { api, assets, refresh } = useAssets();
 
   const [status, setStatus] = useState<ScanStatus | null>(null);
   const [running, setRunning] = useState(false);
@@ -88,7 +87,7 @@ export function Scan() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [api]);
 
   // 页面刷新后恢复最近一次扫描结果与处理报告（来源：scan_runs 留痕）
   useEffect(() => {
@@ -119,7 +118,7 @@ export function Scan() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [api]);
 
   // 扫描进行中实时刷新已用时长
   useEffect(() => {
@@ -379,10 +378,10 @@ export function Scan() {
             点击「开始扫描」自动覆盖资产清单中的一级域名、二级域名与 IP 资产；扫描完成后自动比对清单，未收录资产将作为影子资产入库并标记为高危。
           </p>
         </div>
-        <div className="page-head-actions">
-          {status && <span className="pill mono">{status.configured ? 'FOFA 已授权' : 'FOFA 未配置'}</span>}
+        <PageActions>
+          {status && <span className="pill mono">{status.configured ? 'FOFA 已配置' : 'FOFA 未配置'}</span>}
           {lastScanAt && <span className="pill mono">最近扫描 {formatDateTime(lastScanAt)}</span>}
-        </div>
+        </PageActions>
       </div>
 
       <Panel title="扫描任务" sub="默认扫描资产清单中的全部一级域名、二级域名与 IP 资产，无需额外配置">
@@ -419,8 +418,7 @@ export function Scan() {
             <div>
               <strong>尚未配置 FOFA 凭证</strong>
               <p>
-                请在项目根目录 <code>.env</code> 中填写 <code>FOFA_EMAIL</code> 与 <code>FOFA_KEY</code>
-                （可选 <code>FOFA_BASE_URL</code> 指向自建的 FofaMap REST 服务），重启 API 服务后即可扫描。
+                请在「插件 → dsh-plugin-aeyes」中管理 FOFA 凭证。
               </p>
             </div>
           </div>
@@ -476,7 +474,7 @@ export function Scan() {
         ) : (
           result && (
             <div className="scan-status-bar">
-              <ShieldCheck size={13} style={{ color: '#4ade80' }} />
+              <ShieldCheck size={13} style={{ color: 'var(--success-text, #4ade80)' }} />
               <span>
                 扫描完成 · 用时 {lastDuration.toFixed(1)}s · 命中合计 {result.total} 条 · 去重后 {result.results.length} 条
                 {result.limited ? '（受上限限制）' : ''}
