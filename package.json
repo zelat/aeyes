@@ -26,6 +26,7 @@
     "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
     "@deepseek-ai/dsh-credentials": "0.4.0-rc.1",
     "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.4.0-rc.1",
     "@deepseek-ai/dsh-typert-protocol": "0.4.0-rc.1",
     "@types/express": "^4.17.21",
     "@types/node": "^24.0.0",

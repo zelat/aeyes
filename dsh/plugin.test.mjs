@@ -45,10 +45,12 @@ function memoryCredentials() {
 async function mount(t, peer, admission = { rejection: 401 }, credentials = memoryCredentials()) {
   let route;
   const dispose = [];
+  const tools = [];
   apply({
     credentials,
     connection: { admit: () => admission },
     webServer: { register(entry) { route = entry; return () => { route = undefined; }; } },
+    tools: { register(definition) { tools.push(definition); return () => {}; } },
     logger: console,
     effect: setup => dispose.unshift(setup()),
   });
@@ -64,7 +66,9 @@ async function mount(t, peer, admission = { rejection: 401 }, credentials = memo
     assert.equal(route, undefined);
   });
   const base = `http://127.0.0.1:${server.address().port}${route.path}`;
-  return (path, init) => fetch(base + path, init);
+  const request = (path, init) => fetch(base + path, init);
+  request.tools = tools;
+  return request;
 }
 
 test('五个 DSH 侧栏入口按顺序分别绑定独立主面板', async () => {
@@ -87,6 +91,7 @@ test('五个 DSH 侧栏入口按顺序分别绑定独立主面板', async () => 
   const nav = entries.filter(e => e.name === 'sidebar.panellist').sort((a, b) => a.order - b.order);
   const main = entries.filter(e => e.name === 'main');
   assert.deepEqual(nav.map(e => e.label), ['总览', '资产清单', '资产拓扑', '资产扫描', '漏洞扫描']);
+  assert.ok(nav.every(e => e.order < 0));
   assert.deepEqual(nav.map(e => e.id), main.map(e => e.key));
   assert.equal(new Set(main.map(e => e.key)).size, 5);
   assert.equal(new Set(main.map(e => e.component)).size, 5);
@@ -100,6 +105,61 @@ test('构建产物不包含独立账号、旧版导航和登录页', async () =>
     assert.doesNotMatch(code, /AEYES_DATABASE_URL|from ["']pg["']/);
     assert.doesNotMatch(code, /aeyes\.token|Admin@12345|\/auth\/login|CREATE TABLE IF NOT EXISTS users/);
   }
+});
+
+test('DSH 原生工具可直接查询资产、拓扑、总览与审计', async t => {
+  const path = await sandbox(t);
+  const request = await mount(t, owner);
+  assert.deepEqual(request.tools.map(tool => tool.name).sort(), [
+    'aeyes_get_asset',
+    'aeyes_list_assets',
+    'aeyes_list_audit',
+    'aeyes_list_relations',
+    'aeyes_overview',
+  ]);
+  const call = (name, args = {}) =>
+    request.tools.find(tool => tool.name === name).execute(args, { signal: new AbortController().signal });
+
+  // 未访问任何 HTTP 接口前，工具调用也能惰性初始化 SQLite
+  await assert.rejects(stat(path), { code: 'ENOENT' });
+  const assets = JSON.parse(await call('aeyes_list_assets', { query: 'admin.example.com', limit: 2 }));
+  assert.equal(assets.total, 1);
+  assert.equal(assets.returned, 1);
+  assert.equal(assets.assets[0].name, 'admin.example.com');
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+
+  const ips = JSON.parse(await call('aeyes_list_assets', { type: 'ip', limit: 2 }));
+  assert.equal(ips.total, 4);
+  assert.equal(ips.returned, 2);
+  assert.ok(ips.assets.every(asset => asset.type === 'ip'));
+
+  const detail = JSON.parse(await call('aeyes_get_asset', { id: assets.assets[0].id }));
+  assert.equal(detail.id, assets.assets[0].id);
+  assert.ok(Array.isArray(detail.tags));
+  await assert.rejects(call('aeyes_get_asset', { id: 'missing-asset' }), /资产不存在/);
+
+  const relations = JSON.parse(await call('aeyes_list_relations'));
+  assert.ok(relations.total > 0);
+  assert.ok(relations.relations.every(relation => relation.sourceName && relation.targetName));
+  const sourceId = relations.relations[0].sourceId;
+  const related = JSON.parse(await call('aeyes_list_relations', { assetId: sourceId, limit: 200 }));
+  assert.ok(related.relations.every(relation => relation.sourceId === sourceId || relation.targetId === sourceId));
+
+  const overview = JSON.parse(await call('aeyes_overview'));
+  assert.equal(overview.totalAssets, 19);
+  assert.equal(overview.assetsByType.ip, 4);
+  assert.equal(overview.totalRelations, relations.total);
+
+  const created = await request('/assets', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'tool-test.invalid', type: 'root-domain', cloud: 'unknown', status: 'online',
+    }),
+  });
+  assert.equal(created.status, 201);
+  const audit = JSON.parse(await call('aeyes_list_audit', { action: 'create', limit: 100 }));
+  assert.ok(audit.entries.some(entry => entry.assetName === 'tool-test.invalid'));
 });
 
 test('未认证、非 owner 和已撤销的 Peer 均不能访问数据', async t => {

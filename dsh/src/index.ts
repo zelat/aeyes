@@ -6,10 +6,11 @@ import { businessRoutes, handleApiError } from '../../server/business';
 import { bindCredentials, credentialRoutes } from '../../server/credentials';
 import { closeDb, setDatabase } from '../../server/db';
 import { openSQLite } from './sqlite';
+import { registerTools } from './tools';
 import { recoverVulnTasks } from '../../server/vuln-scan';
 
 export const name = 'aeyes';
-export const inject = ['connection', 'webServer', 'credentials'];
+export const inject = ['connection', 'webServer', 'credentials', 'tools'];
 
 async function initialize() {
   const db = await openSQLite();
@@ -27,16 +28,19 @@ export function apply(ctx: Context) {
   app.disable('x-powered-by');
   ctx.effect(() => bindCredentials(ctx.credentials));
   app.use('/aeyes/api/settings/fofa', credentialRoutes(ctx.credentials));
-  // 配置页不依赖业务数据库。首个面板请求才创建 SQLite 文件。
+  // 配置页不依赖业务数据库。首个面板请求或工具调用才创建 SQLite 文件。
   let ready: Promise<void> | undefined;
-  app.use('/aeyes', async (_req, res, next) => {
+  const ensureReady = () => {
     ready ??= initialize().catch((error) => {
       ctx.logger.error(error);
       ready = undefined;
       throw error;
     });
+    return ready;
+  };
+  app.use('/aeyes', async (_req, res, next) => {
     try {
-      await ready;
+      await ensureReady();
     } catch {
       res.writeHead(503, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: '无法打开 Aeyes SQLite 数据库，请检查数据目录权限与磁盘空间' }));
@@ -81,4 +85,5 @@ export function apply(ctx: Context) {
     if (ready) await closeDb();
   });
   ctx.effect(() => ctx.webServer.register(route));
+  registerTools(ctx, ensureReady);
 }

@@ -100,7 +100,7 @@ export function apply(ctx: Context) {
       name: 'main', key: id,
     }, MainPanel));
     ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-      name: 'sidebar.panellist', id, order: 30 + index, label,
+      name: 'sidebar.panellist', id, order: index - panels.length, label,
     }, ({ size }) => <Icon size={size} aria-hidden />));
   });
 }

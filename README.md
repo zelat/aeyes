@@ -14,6 +14,18 @@ DSH Web 左侧栏直接提供 **总览、资产清单、资产拓扑、资产扫
 - 更换凭证时需要重新输入完整密钥。点击「清除凭证」并确认后会删除 DSH 中的记录。
 - 如果 DSH 进程已有完整的环境变量凭证，插件会在未保存或清除凭证后使用它们。页面会标明来源。清除插件凭证不会修改环境变量。
 
+## DSH 原生工具
+
+插件向 DSH 注册以下只读工具，可在 DSH 对话中由模型直接调用。工具与面板共用同一个 SQLite 数据库，首次调用时也会惰性初始化数据文件，不会修改数据。
+
+| 工具 | 作用 |
+| --- | --- |
+| `aeyes_list_assets` | 按关键词、类型、云厂商、风险等级、运行状态或负责人查询资产清单 |
+| `aeyes_get_asset` | 按资产 ID 获取完整资产信息 |
+| `aeyes_list_relations` | 查询资产拓扑关联关系，可按资产 ID 或关系类型过滤 |
+| `aeyes_overview` | 获取资产与关联关系总数及类型、云厂商、风险等级、状态分布 |
+| `aeyes_list_audit` | 查询最近的操作审计记录，可按操作类型过滤 |
+
 ## 从源码构建
 
 使用 Node.js 24 或以上版本，在仓库根目录执行以下命令。
@@ -77,7 +89,7 @@ DSH 宿主在 `/aeyes/api` 校验每个请求，仅允许有效的 `owner` 身�
 ## 开发和卸载
 
 - `npm run build:dsh` 对 TypeScript 源码做类型检查并生成 `dsh/lib`。宿主通过 Cordis 注册受保护路由，客户端通过 `sidebar.panellist` 与 `main` 插槽挂载 React 面板。面板复用宿主 React，使用内存路由和 Shadow DOM 隔离导航与样式。
-- `npm run test:dsh` 使用临时 SQLite 文件与模拟凭证库验证导航、身份边界、凭证管理、审计、并发事务和重启持久化。
+- `npm run test:dsh` 使用临时 SQLite 文件与模拟凭证库验证导航、原生工具、身份边界、凭证管理、审计、并发事务和重启持久化。
 - `npm run pack:dsh` 在仓库根目录生成可安装的压缩包。
 - `dsh web --dump-config` 可确认 `dsh-plugin-aeyes` 已加载到配置。执行 `dsh plugin --profile web remove dsh-plugin-aeyes` 并重启 DSH 即可卸载，数据库会保留。
 
